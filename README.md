@@ -96,6 +96,25 @@ In grouped mode these appear without the `BoxShelf - ` prefix:
 - `BoxShelf` / `REMUX Movies`
 Needs Fixing catalogs are debug catalogs. They are hidden from Stremio by default to keep the addon polished, but they can be enabled from the setup page when you want unmatched items visible in Stremio.
 
+## Title Aliases
+
+`config/title-aliases.json` maps localized/foreign or messy titles to a canonical title **without** requiring an IMDb ID. The alias feeds the TMDB resolver, which finds the external IMDb ID automatically:
+
+```json
+{
+  "aliases": [
+    { "alias": "Il Trono Di Spade", "canonicalTitle": "Game of Thrones", "type": "series", "language": "it" },
+    { "alias": "A Nova Onda do Imperador", "canonicalTitle": "The Emperor's New Groove", "type": "movie", "year": 2000, "language": "pt-BR" }
+  ]
+}
+```
+
+Aliases resolve *before* known hints and TMDB but *after* manual overrides. Editing this file invalidates cached "no match" failures so they are retried on the next reprocess. The `/debug` page has a "Copy alias" button per unresolved row.
+
+## Resolver Strictness
+
+The setup page exposes a resolver strictness preset (Strict / Balanced default / Aggressive) that sets the confidence floor and how aggressively ambiguous single-word or future-dated titles are rejected. The goal is high-confidence automatic matches, not a zero internal-unmatched count. Use "Clear metadata cache + reprocess" after changing it.
+
 ## Manual Overrides
 
 Use `config/manual-overrides.json` for low-confidence matches:

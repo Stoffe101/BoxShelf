@@ -28,6 +28,18 @@ interface TmdbExternalIdsResponse {
   imdb_id?: string | null;
 }
 
+interface TmdbAltTitle {
+  iso_3166_1?: string;
+  title?: string;
+  type?: string;
+}
+
+// Movie alternative_titles returns { titles: [...] }, TV returns { results: [...] }.
+interface TmdbAlternativeTitlesResponse {
+  titles?: TmdbAltTitle[];
+  results?: TmdbAltTitle[];
+}
+
 export type TmdbAuthMode = "auto" | "v3" | "bearer";
 export type TmdbErrorKind = "invalid_credential" | "wrong_credential_type" | "rate_limit" | "network" | "http" | "missing_credential";
 
@@ -247,40 +259,80 @@ export class TmdbClient {
     const endpoint = type === "movie" ? "search/movie" : "search/tv";
     const params = new URLSearchParams({ query: title, include_adult: "false", language: "en-US", page: "1" });
     if (year) params.set(type === "movie" ? "primary_release_year" : "first_air_date_year", String(year));
-    const response = await this.get<{ results: TmdbSearchResult[] }>(`${endpoint}?${params}`);
-    const matches = await Promise.all(response.results.slice(0, 8).map((item) => this.toMatch(type, title, year, item)));
-    const best = matches.sort((a, b) => b.confidence - a.confidence)[0];
+    let response = await this.get<{ results: TmdbSearchResult[] }>(`${endpoint}?${params}`);
+    // A year filter can hide a legitimately-titled show/movie (e.g. episode year vs debut year).
+    // Retry once without the year so a strong title still resolves.
+    if ((!response.results || response.results.length === 0) && year) {
+      const relaxed = new URLSearchParams({ query: title, include_adult: "false", language: "en-US", page: "1" });
+      response = await this.get<{ results: TmdbSearchResult[] }>(`${endpoint}?${relaxed}`);
+    }
+    const matches = await Promise.all((response.results ?? []).slice(0, 8).map((item) => this.toMatch(type, title, year, item)));
+    const sorted = matches.sort((a, b) => b.confidence - a.confidence);
+    const top = sorted[0];
+    // Cinemeta-first needs an IMDb id — prefer a near-equal candidate that actually has one.
+    const bestWithImdb = sorted.find((match) => match.imdbId);
+    const best = bestWithImdb && top && bestWithImdb.confidence >= top.confidence - 0.1 ? bestWithImdb : top;
     const result = best && best.confidence >= 0.58 ? best : fixture;
     if (result) {
-      result.results = matches.map((match) => ({ title: match.title, year: match.year, imdbId: match.imdbId, confidence: match.confidence, reason: match.matchReason }));
+      result.results = sorted.map((match) => ({ title: match.title, year: match.year, imdbId: match.imdbId, confidence: match.confidence, reason: match.matchReason }));
     }
     return result;
   }
 
   private async toMatch(type: "movie" | "series", searchedTitle: string, searchedYear: number | undefined, item: TmdbSearchResult): Promise<MetadataMatch> {
     const title = (type === "movie" ? item.title : item.name) ?? searchedTitle;
+    const originalTitle = type === "movie" ? item.original_title : item.original_name;
     const date = type === "movie" ? item.release_date : item.first_air_date;
     const year = date ? Number(date.slice(0, 4)) : undefined;
-    const titleScore = similarityScore(searchedTitle, title);
+    // Score against both the localized and original title up front.
+    let titleScore = Math.max(similarityScore(searchedTitle, title), originalTitle ? similarityScore(searchedTitle, originalTitle) : 0);
+    let altTitleUsed: string | undefined;
+
+    // Only reach for alternative titles when the primary/original names don't already match well —
+    // this rescues foreign/localized TorBox names (e.g. "Il Trono Di Spade") without an extra call per result.
+    if (titleScore < 0.85) {
+      const altTitles = await this.getAlternativeTitles(type, item.id);
+      for (const altTitle of altTitles) {
+        const altScore = similarityScore(searchedTitle, altTitle);
+        if (altScore > titleScore) {
+          titleScore = altScore;
+          altTitleUsed = altTitle;
+        }
+      }
+    }
+
     const yearScore = searchedYear && year ? (searchedYear === year ? 1 : Math.max(0, 1 - Math.abs(searchedYear - year) / 4)) : 0.7;
     const popularityScore = Math.min(1, Math.log10(Math.max(1, (item.popularity ?? 0) + (item.vote_count ?? 0) / 200)) / 3);
     const config = await this.getImageConfig();
     const externalIds = await this.getExternalIds(type, item.id);
+    // Popularity/vote count is only a tie-breaker (0.08), title dominates, year confirms.
     const confidence = Number((titleScore * 0.68 + yearScore * 0.24 + popularityScore * 0.08).toFixed(3));
     return {
       provider: "tmdb",
       tmdbId: item.id,
       imdbId: externalIds.imdb_id ?? undefined,
       title,
-      originalTitle: type === "movie" ? item.original_title : item.original_name,
+      originalTitle,
       year,
       overview: item.overview,
       poster: tmdbImageUrl(item.poster_path, "poster", config),
       background: tmdbImageUrl(item.backdrop_path, "backdrop", config),
       genres: (item.genre_ids ?? []).map((id) => genreMap[id]).filter(Boolean),
       confidence,
-      matchReason: `TMDB ${type} search: title ${titleScore.toFixed(2)}, year ${yearScore.toFixed(2)}, popularity ${popularityScore.toFixed(2)}`
+      matchReason: `TMDB ${type} search: title ${titleScore.toFixed(2)}${altTitleUsed ? ` (alt "${altTitleUsed}")` : ""}, year ${yearScore.toFixed(2)}, popularity ${popularityScore.toFixed(2)}`
     };
+  }
+
+  /** Fetch localized/alternative titles so foreign TorBox names can still match. */
+  private async getAlternativeTitles(type: "movie" | "series", id: number): Promise<string[]> {
+    const path = type === "movie" ? `movie/${id}/alternative_titles` : `tv/${id}/alternative_titles`;
+    try {
+      const response = await this.get<TmdbAlternativeTitlesResponse>(path);
+      const list = type === "movie" ? response.titles : response.results;
+      return (list ?? []).map((entry) => entry.title).filter((value): value is string => Boolean(value));
+    } catch {
+      return [];
+    }
   }
 
   private async getImageConfig(): Promise<TmdbImageConfig> {
@@ -355,6 +407,31 @@ export class TmdbClient {
       return await this.get<TmdbExternalIdsResponse>(path);
     } catch {
       return {};
+    }
+  }
+
+  /** Resolve an IMDb id directly from a known TMDB id (used for overrides that carry only a tmdbId). */
+  async resolveImdbFromTmdbId(type: "movie" | "series", tmdbId: number): Promise<string | undefined> {
+    if (!this.apiKey) return undefined;
+    const external = await this.getExternalIds(type, tmdbId);
+    return external.imdb_id ?? undefined;
+  }
+
+  /**
+   * Season episode data (episode number + title) for a known TV season.
+   * Used for SxxEyy confirmation and episode-title fallback when episode numbers are missing.
+   */
+  async getSeasonEpisodes(tvId: number, season: number): Promise<Array<{ episode: number; title?: string; overview?: string; airDate?: string }>> {
+    try {
+      const response = await this.get<{ episodes?: Array<{ episode_number: number; name?: string; overview?: string; air_date?: string }> }>(`tv/${tvId}/season/${season}`);
+      return (response.episodes ?? []).map((episode) => ({
+        episode: episode.episode_number,
+        title: episode.name,
+        overview: episode.overview,
+        airDate: episode.air_date
+      }));
+    } catch {
+      return [];
     }
   }
 

@@ -10,7 +10,7 @@ const config = (overrides: Partial<AppConfig["streamDisplay"]> = {}): AppConfig 
   metadata: { cinemetaFirst: true, tmdbHelper: false, tmdbAuthMode: "auto", boxshelfMetaForUnmatchedOnly: true },
   enabledCatalogs: [...normalCatalogIds],
   enabledFilters: [...allFilterTags],
-  matching: { minimumConfidence: 0.58, showLowConfidenceInNormalCatalogs: false, unmatchedOnlyInNeedsFixing: true },
+  matching: { minimumConfidence: 0.58, resolverStrictness: "balanced", showLowConfidenceInNormalCatalogs: false, unmatchedOnlyInNeedsFixing: true },
   indexing: { minimumVideoFileSizeMb: 150, ignoreSamplesExtras: true, showIgnoredInDebug: true },
   streamDisplay: {
     compact: true,
@@ -76,5 +76,38 @@ describe("formatStreamDisplay", () => {
     const display = formatStreamDisplay(entry, mapping, config({ showIcons: false }));
     expect(display.description).not.toContain("[Box]");
     expect(display.description).toContain("TorBox");
+  });
+
+  it("shows one primary codec, not a cluttered union of every codec", () => {
+    const packEntry: MediaEntry = {
+      ...entry,
+      rawName: "Game of Thrones S05 2160p BluRay REMUX HEVC DTS-HD.MA TrueHD Atmos AC3 EAC3",
+      tags: ["4K", "REMUX", "TrueHD", "Atmos", "DTS-HD MA", "AC3", "EAC3"]
+    };
+    const packMapping: StreamMapping = { ...mapping, fileName: "got.s05e08.mkv", size: 30 * 1024 * 1024 * 1024, season: 5, episode: 8 };
+    const display = formatStreamDisplay(packEntry, packMapping, config());
+    // No slash-joined codec pile; a single premium primary label instead.
+    expect(display.description).not.toContain("DTS-HD MA / DTS");
+    expect(display.description).toContain("TrueHD Atmos");
+  });
+
+  const audioEntry = (rawName: string, tags: string[]): MediaEntry => ({ ...entry, rawName, tags });
+
+  it("reports audioSource=file when the file name carries the audio", () => {
+    const fileMapping: StreamMapping = { ...mapping, fileName: "The.Bear.S03E01.1080p.WEB-DL.EAC3.5.1.mkv" };
+    const display = formatStreamDisplay(audioEntry("The Bear S03 1080p WEB-DL", []), fileMapping, config());
+    expect(display.audioSource).toBe("file");
+  });
+
+  it("falls back to audioSource=parent when only the pack name has audio", () => {
+    const bareMapping: StreamMapping = { ...mapping, fileName: "Focaccia.mkv" };
+    const display = formatStreamDisplay(audioEntry("The Bear S03 1080p WEB-DL EAC3 5.1", []), bareMapping, config());
+    expect(display.audioSource).toBe("parent");
+  });
+
+  it("uses audioSource=pack-union only when audio lives in the tag union", () => {
+    const bareMapping: StreamMapping = { ...mapping, fileName: "Focaccia.mkv" };
+    const display = formatStreamDisplay(audioEntry("The Bear S03 1080p WEB-DL", ["EAC3", "5.1"]), bareMapping, config());
+    expect(display.audioSource).toBe("pack-union");
   });
 });

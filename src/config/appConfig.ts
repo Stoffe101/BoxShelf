@@ -63,6 +63,7 @@ export interface AppConfig {
   enabledFilters: string[];
   matching: {
     minimumConfidence: number;
+    resolverStrictness: "strict" | "balanced" | "aggressive";
     showLowConfidenceInNormalCatalogs: boolean;
     unmatchedOnlyInNeedsFixing: boolean;
   };
@@ -105,6 +106,7 @@ const defaultConfig = (): AppConfig => ({
   enabledFilters: [...allFilterTags],
   matching: {
     minimumConfidence: 0.58,
+    resolverStrictness: "balanced",
     showLowConfidenceInNormalCatalogs: false,
     unmatchedOnlyInNeedsFixing: true
   },
@@ -163,6 +165,7 @@ const sanitize = (input: Partial<AppConfig>): AppConfig => {
     enabledFilters,
     matching: {
       minimumConfidence: Math.min(0.99, Math.max(0.1, Number(input.matching?.minimumConfidence ?? base.matching.minimumConfidence))),
+      resolverStrictness: input.matching?.resolverStrictness === "strict" || input.matching?.resolverStrictness === "aggressive" ? input.matching.resolverStrictness : "balanced",
       showLowConfidenceInNormalCatalogs: input.matching?.showLowConfidenceInNormalCatalogs ?? false,
       unmatchedOnlyInNeedsFixing: input.matching?.unmatchedOnlyInNeedsFixing ?? true
     },

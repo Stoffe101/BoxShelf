@@ -50,6 +50,17 @@ export const similarityScore = (a: string, b: string): number => {
   return Math.max(0, 1 - distance / Math.max(left.length, right.length));
 };
 
+/**
+ * Validate an IMDb id, rejecting placeholders like "tt...", "tt", "tt0000000", and empty strings.
+ * BoxShelf must never treat a placeholder as a successful match.
+ */
+export const isValidImdbId = (value?: string): boolean => {
+  const trimmed = (value ?? "").trim();
+  if (!/^tt\d{7,}$/.test(trimmed)) return false;
+  if (/^tt0+$/.test(trimmed)) return false; // tt0000000-style placeholder
+  return true;
+};
+
 export const stableId = (input: string): string => {
   let hash = 2166136261;
   for (let i = 0; i < input.length; i += 1) {

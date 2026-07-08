@@ -1,11 +1,34 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { TmdbClient } from "../tmdb/client.js";
-import type { ManualOverride, MetadataMatch, ParsedRelease, ResolverAttempt } from "../types/domain.js";
+import type { ManualOverride, MetadataCacheMeta, MetadataMatch, MetadataSource, ParsedRelease, ResolverAttempt } from "../types/domain.js";
 import { getMetadataMatch, saveMetadataMatch } from "../db/cache.js";
-import { normalizeText } from "../utils/similarity.js";
+import { isValidImdbId, normalizeText, similarityScore, stableId } from "../utils/similarity.js";
+import { aliasSignature, resolveAlias } from "./aliasProvider.js";
 
 const overridesPath = join(process.cwd(), "config", "manual-overrides.json");
+
+/** Bump when resolver logic changes so previously cached "no match" failures are retried. */
+export const RESOLVER_VERSION = 3;
+/** Bump when the release parser changes so failures parsed by the old parser are retried. */
+export const PARSER_VERSION = 2;
+
+export type ResolverStrictness = "strict" | "balanced" | "aggressive";
+
+// Minimum accepted confidence per strictness. Balanced mirrors the historical 0.58 floor.
+const strictnessFloor: Record<ResolverStrictness, number> = { strict: 0.72, balanced: 0.58, aggressive: 0.45 };
+
+// Failed matches are retried after this window even if nothing else changed.
+const FAILURE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+const overridesSignature = (): string => {
+  try {
+    const stat = statSync(overridesPath);
+    return stableId(`${stat.mtimeMs}:${stat.size}`);
+  } catch {
+    return "absent";
+  }
+};
 
 const loadOverrides = (): ManualOverride[] => {
   try {
@@ -133,30 +156,52 @@ export interface ResolverStats {
   manualOverride: number;
   localCacheHits: number;
   localCacheMisses: number;
+  aliasHits: number;
   knownHints: number;
   tmdbRequests: number;
   tmdbSuccesses: number;
   tmdbFailures: number;
+  tmdbLowConfidenceRejects: number;
+  staleFailureRetries: number;
   unresolved: number;
+}
+
+interface MatchContext {
+  resolverVersion: number;
+  parserVersion: number;
+  aliasSignature: string;
+  overridesSignature: string;
+  tmdbEnabled: boolean;
+  authMode?: string;
 }
 
 export class MetadataMatcher {
   private readonly tmdb: TmdbClient;
   private readonly tmdbEnabled: boolean;
+  private readonly authMode: "auto" | "v3" | "bearer";
   private readonly stats: ResolverStats = {
     totalCandidates: 0,
     manualOverride: 0,
     localCacheHits: 0,
     localCacheMisses: 0,
+    aliasHits: 0,
     knownHints: 0,
     tmdbRequests: 0,
     tmdbSuccesses: 0,
     tmdbFailures: 0,
+    tmdbLowConfidenceRejects: 0,
+    staleFailureRetries: 0,
     unresolved: 0
   };
 
-  constructor(tmdbApiKey?: string, private readonly minimumConfidence = 0.58, tmdbAuthMode: "auto" | "v3" | "bearer" = "auto") {
+  constructor(
+    tmdbApiKey?: string,
+    private readonly minimumConfidence = 0.58,
+    tmdbAuthMode: "auto" | "v3" | "bearer" = "auto",
+    private readonly strictness: ResolverStrictness = "balanced"
+  ) {
     this.tmdbEnabled = Boolean(tmdbApiKey);
+    this.authMode = tmdbAuthMode;
     this.tmdb = new TmdbClient(tmdbApiKey, tmdbAuthMode);
   }
 
@@ -169,14 +214,148 @@ export class MetadataMatcher {
     return this.tmdb.getAuthMode();
   }
 
+  private context(): MatchContext {
+    return {
+      resolverVersion: RESOLVER_VERSION,
+      parserVersion: PARSER_VERSION,
+      aliasSignature: aliasSignature(),
+      overridesSignature: overridesSignature(),
+      tmdbEnabled: this.tmdbEnabled,
+      authMode: this.authMode
+    };
+  }
+
+  /** Effective confidence floor combining the configured minimum with the strictness preset. */
+  private get effectiveMinimum(): number {
+    return Math.max(this.minimumConfidence, strictnessFloor[this.strictness]);
+  }
+
+  private cacheMetaFor(source: MetadataSource, imdbId: string | undefined, failureReason?: string): MetadataCacheMeta {
+    const ctx = this.context();
+    const nowIso = new Date().toISOString();
+    return {
+      resolverVersion: ctx.resolverVersion,
+      parserVersion: ctx.parserVersion,
+      aliasSignature: ctx.aliasSignature,
+      overridesSignature: ctx.overridesSignature,
+      tmdbEnabled: ctx.tmdbEnabled,
+      authMode: ctx.authMode,
+      source,
+      matchedAt: imdbId ? nowIso : undefined,
+      failedAt: imdbId ? undefined : nowIso,
+      failureReason: imdbId ? undefined : failureReason
+    };
+  }
+
+  /** Decide whether a cached row can be reused, or must be re-resolved (stale). */
+  private cacheUsability(cached: MetadataMatch, ctx: MatchContext): "success" | "fresh-failure" | "stale" {
+    const meta = cached.cacheMeta;
+    const sameCore = Boolean(meta && meta.resolverVersion === ctx.resolverVersion && meta.parserVersion === ctx.parserVersion);
+    if (cached.imdbId) return sameCore ? "success" : "stale";
+    if (!meta) return "stale"; // legacy failure with no provenance → always retry
+    const sameSignals =
+      sameCore &&
+      meta.aliasSignature === ctx.aliasSignature &&
+      meta.overridesSignature === ctx.overridesSignature &&
+      meta.tmdbEnabled === ctx.tmdbEnabled &&
+      (meta.authMode ?? "") === (ctx.authMode ?? "");
+    const withinTtl = meta.failedAt ? Date.now() - Date.parse(meta.failedAt) < FAILURE_TTL_MS : false;
+    return sameSignals && withinTtl ? "fresh-failure" : "stale";
+  }
+
+  /**
+   * Merge a known hint, the best TMDB result, and any alias into a single match.
+   * Known hints stay helper-level: TMDB can enrich or override their metadata, but a
+   * confirmed hint still contributes a reliable IMDb id.
+   */
+  private combine(
+    localHint: MetadataMatch | undefined,
+    bestTmdb: MetadataMatch | undefined,
+    alias: ReturnType<typeof resolveAlias>,
+    parsed: ParsedRelease
+  ): { match?: MetadataMatch; source: MetadataSource } {
+    const tmdbConfident = Boolean(bestTmdb && bestTmdb.imdbId && bestTmdb.confidence >= this.effectiveMinimum);
+
+    if (localHint) {
+      if (tmdbConfident && bestTmdb) {
+        const sameEntity =
+          (Boolean(bestTmdb.imdbId) && Boolean(localHint.imdbId) && bestTmdb.imdbId === localHint.imdbId) ||
+          (similarityScore(localHint.title, bestTmdb.title) >= 0.9 && yearCompatible(bestTmdb, localHint.year, parsed.typeHint));
+        if (sameEntity) {
+          // Same title: keep a reliable IMDb id but take TMDB's richer metadata/poster/genres.
+          return {
+            match: {
+              ...bestTmdb,
+              imdbId: bestTmdb.imdbId ?? localHint.imdbId,
+              confidence: Math.max(bestTmdb.confidence, localHint.confidence),
+              matchReason: `Known hint confirmed and enriched by TMDB (${bestTmdb.matchReason ?? "tmdb"})`
+            },
+            source: "known-hint"
+          };
+        }
+        return { match: bestTmdb, source: alias ? "alias" : "tmdb" };
+      }
+      // TMDB not confident → the curated hint id carries the match.
+      return { match: localHint, source: "known-hint" };
+    }
+
+    if (tmdbConfident && bestTmdb) return { match: bestTmdb, source: alias ? "alias" : "tmdb" };
+
+    // Alias may carry an explicit IMDb id as a last resort when TMDB could not resolve.
+    if (alias?.imdbId) {
+      return {
+        match: {
+          provider: "manual",
+          imdbId: alias.imdbId,
+          title: alias.canonicalTitle,
+          year: alias.year ?? parsed.year,
+          genres: [],
+          confidence: 0.8,
+          matchReason: `Alias direct IMDb id (${alias.alias})`
+        },
+        source: "alias"
+      };
+    }
+    return { match: undefined, source: "none" };
+  }
+
+  /** Confidence/ambiguity gate (Task 10). Never accept a match without an IMDb id. */
+  private passesStrictness(match: MetadataMatch, parsed: ParsedRelease): boolean {
+    if (!match.imdbId) return false;
+    if (match.confidence < this.effectiveMinimum) return false;
+
+    const normalized = normalizeText(parsed.cleanTitle);
+    const wordCount = normalized ? normalized.split(" ").length : 0;
+    const currentYear = new Date().getFullYear();
+
+    if (this.strictness !== "aggressive") {
+      // Reject weak single short-word titles with no year unless the match is very strong.
+      if (wordCount <= 1 && normalized.length <= 4 && !parsed.year && match.confidence < 0.9) return false;
+      // Reject future/unreleased ambiguous titles unless the match is strong.
+      if (match.year && match.year > currentYear + 1 && match.confidence < 0.85) return false;
+    }
+    if (this.strictness === "strict" && parsed.typeHint === "movie" && !parsed.year && match.confidence < 0.9) {
+      return false;
+    }
+    return true;
+  }
+
   async match(parsed: ParsedRelease): Promise<MetadataMatch> {
     this.stats.totalCandidates += 1;
+    const ctx = this.context();
     const attempts: ResolverAttempt[] = [];
+
+    // 1) Manual override handling (Task C). Only a VALID IMDb id (or a tmdbId we can resolve)
+    //    short-circuits; a title-only/placeholder override is downgraded to an alias hint.
     const override = loadOverrides().find((entry) => normalizeText(parsed.raw).includes(normalizeText(entry.match)));
+    let overrideStatus: MetadataMatch["overrideStatus"];
+    let overrideTitleHint: string | undefined;
     if (override?.hide) {
       this.stats.manualOverride += 1;
       return {
         provider: "manual",
+        source: "manual",
+        overrideStatus: "hidden",
         title: override.title ?? parsed.cleanTitle,
         year: override.year ?? parsed.year,
         overview: "Manual BoxShelf override hides this item from normal matching.",
@@ -186,44 +365,112 @@ export class MetadataMatcher {
         resolverAttempts: [{ resolver: "manual_override", query: override.match, reason: "Hidden by manual override" }]
       };
     }
-    if (override?.title || override?.imdbId) {
-      this.stats.manualOverride += 1;
-      return {
-        provider: "manual",
-        tmdbId: override.tmdbId,
-        imdbId: override.imdbId,
-        title: override.title ?? parsed.cleanTitle,
-        year: override.year ?? parsed.year,
-        overview: "Manual BoxShelf override. Add more details by improving the TMDB match or override file.",
-        poster: "https://placehold.co/500x750/1f2937/f8fafc?text=BoxShelf",
-        background: "https://placehold.co/1280x720/111827/f8fafc?text=BoxShelf",
-        genres: [],
-        confidence: 0.9,
-        matchReason: "Manual override",
-        resolverAttempts: [{ resolver: "manual_override", query: override.match, chosen: override.title, imdbId: override.imdbId, confidence: 0.9, reason: "Manual override matched raw name" }]
-      };
+    if (override) {
+      if (isValidImdbId(override.imdbId)) {
+        this.stats.manualOverride += 1;
+        return {
+          provider: "manual",
+          source: "manual",
+          overrideStatus: "applied",
+          cacheMeta: this.cacheMetaFor("manual", override.imdbId),
+          tmdbId: override.tmdbId,
+          imdbId: override.imdbId,
+          title: override.title ?? parsed.cleanTitle,
+          year: override.year ?? parsed.year,
+          overview: "Manual BoxShelf override.",
+          poster: "https://placehold.co/500x750/1f2937/f8fafc?text=BoxShelf",
+          background: "https://placehold.co/1280x720/111827/f8fafc?text=BoxShelf",
+          genres: [],
+          confidence: 0.9,
+          matchReason: "Manual override (valid IMDb id)",
+          resolverAttempts: [{ resolver: "manual_override", query: override.match, chosen: override.title, imdbId: override.imdbId, confidence: 0.9, reason: "Override matched with a valid IMDb id" }]
+        };
+      }
+      // No valid IMDb id, but a tmdbId can resolve one directly.
+      if (override.tmdbId && this.tmdbEnabled) {
+        const resolvedImdb = await this.tmdb.resolveImdbFromTmdbId(override.type ?? parsed.typeHint, override.tmdbId).catch(() => undefined);
+        if (isValidImdbId(resolvedImdb)) {
+          this.stats.manualOverride += 1;
+          return {
+            provider: "manual",
+            source: "manual",
+            overrideStatus: "applied_via_tmdb_id",
+            cacheMeta: this.cacheMetaFor("manual", resolvedImdb),
+            tmdbId: override.tmdbId,
+            imdbId: resolvedImdb,
+            title: override.title ?? parsed.cleanTitle,
+            year: override.year ?? parsed.year,
+            genres: [],
+            confidence: 0.9,
+            matchReason: `Manual override tmdbId ${override.tmdbId} resolved to ${resolvedImdb}`,
+            resolverAttempts: [{ resolver: "manual_override", query: override.match, chosen: override.title, imdbId: resolvedImdb, confidence: 0.9, reason: "Override tmdbId resolved to IMDb id via TMDB" }]
+          };
+        }
+      }
+      // Downgrade: use the override title as a canonical hint and keep resolving through TMDB/alias.
+      overrideTitleHint = override.title;
+      overrideStatus = override.title ? "used_as_alias_hint" : "ignored_invalid_imdb";
+      attempts.push({
+        resolver: "manual_override",
+        query: override.match,
+        chosen: override.title,
+        reason: override.title
+          ? `Override had no valid IMDb id; using title "${override.title}" as a canonical hint`
+          : "Override ignored: no valid IMDb id and no title"
+      });
     }
 
     const key = `${parsed.typeHint}:${normalizeText(parsed.cleanTitle)}:${parsed.year ?? ""}`;
+
+    // 2) Version-aware cache (Task 5).
     const cached = getMetadataMatch(key);
-    if (cached?.imdbId) {
-      this.stats.localCacheHits += 1;
-      return { ...cached, resolverAttempts: [{ resolver: "local_cache", query: key, chosen: cached.title, imdbId: cached.imdbId, confidence: cached.confidence, reason: "Cached IMDb match" }] };
+    if (cached) {
+      const usability = this.cacheUsability(cached, ctx);
+      if (usability === "success") {
+        this.stats.localCacheHits += 1;
+        return { ...cached, source: "cache", resolverAttempts: [{ resolver: "local_cache", query: key, chosen: cached.title, imdbId: cached.imdbId, confidence: cached.confidence, reason: "Cached IMDb match" }] };
+      }
+      if (usability === "fresh-failure") {
+        this.stats.localCacheHits += 1;
+        return { ...cached, source: "cache", resolverAttempts: [{ resolver: "local_cache", query: key, reason: `Cached failure still fresh: ${cached.cacheMeta?.failureReason ?? "no confident match"}` }] };
+      }
+      if (!cached.imdbId) this.stats.staleFailureRetries += 1;
+      attempts.push({ resolver: "local_cache", query: key, reason: "Cached failure was stale; retrying" });
+    } else {
+      attempts.push({ resolver: "local_cache", query: key, reason: "No cached match" });
     }
     this.stats.localCacheMisses += 1;
-    attempts.push({ resolver: "local_cache", query: key, reason: cached ? "Cached miss was not confident" : "No cached match" });
 
-    const candidates = [...new Set([parsed.cleanTitle, ...parsed.titleCandidates])].filter(Boolean);
-    const localHint = candidates.map((candidate) => hintMatch(candidate, parsed.typeHint, parsed.year)).find(Boolean);
+    // An override title (downgraded to a hint) leads the candidate list so it drives alias + TMDB.
+    const candidates = [...new Set([overrideTitleHint, parsed.cleanTitle, ...parsed.titleCandidates].filter(Boolean) as string[])];
+
+    // 3) Alias provider → canonical title feeds TMDB (Task 3).
+    const alias = resolveAlias(candidates, parsed.typeHint);
+    let searchCandidates = candidates;
+    let searchYear = parsed.year;
+    if (alias) {
+      this.stats.aliasHits += 1;
+      searchCandidates = [...new Set([alias.canonicalTitle, ...candidates])];
+      if (!searchYear && alias.year) searchYear = alias.year;
+      attempts.push({ resolver: "alias", query: alias.alias, chosen: alias.canonicalTitle, imdbId: alias.imdbId, reason: `Alias -> ${alias.canonicalTitle}${alias.language ? ` (${alias.language})` : ""}` });
+    }
+    // Task D: for a series with a known season, parsedYear is the episode/release year (not the
+    // show debut) — don't let it filter or penalize the show match.
+    if (parsed.typeHint === "series" && parsed.season) searchYear = undefined;
+
+    // 4) Known hints (helper level, Task 4).
+    const localHint = searchCandidates.map((candidate) => hintMatch(candidate, parsed.typeHint, searchYear)).find(Boolean);
     if (localHint) {
       this.stats.knownHints += 1;
-      attempts.push({ resolver: "known_hints", query: candidates.join(" | "), chosen: localHint.title, imdbId: localHint.imdbId, confidence: localHint.confidence, reason: localHint.matchReason ?? "Known title hint" });
+      attempts.push({ resolver: "known_hints", query: searchCandidates.join(" | "), chosen: localHint.title, imdbId: localHint.imdbId, confidence: localHint.confidence, reason: localHint.matchReason ?? "Known title hint" });
     }
+
+    // 5) TMDB search across candidates (incl. alias canonical title).
     const tmdbMatches = (
       await Promise.all(
-        candidates.map((candidate) => {
+        searchCandidates.map((candidate) => {
           if (this.tmdbEnabled) this.stats.tmdbRequests += 1;
-          return this.tmdb.search(parsed.typeHint, candidate, parsed.year).catch((error) => {
+          return this.tmdb.search(parsed.typeHint, candidate, searchYear).catch((error) => {
             if (this.tmdbEnabled) this.stats.tmdbFailures += 1;
             attempts.push({ resolver: parsed.typeHint === "movie" ? "tmdb_movie" : "tmdb_tv", query: candidate, reason: error instanceof Error ? error.message : "TMDB lookup failed" });
             return undefined;
@@ -232,35 +479,64 @@ export class MetadataMatcher {
       )
     ).filter((candidate): candidate is MetadataMatch => Boolean(candidate));
     if (this.tmdbEnabled && tmdbMatches.length) this.stats.tmdbSuccesses += 1;
-    const match = localHint ?? tmdbMatches.sort((a, b) => b.confidence - a.confidence)[0];
+    const bestTmdb = tmdbMatches.sort((a, b) => b.confidence - a.confidence)[0];
     const tmdbResults = tmdbMatches.flatMap((candidate) => candidate.results ?? [{ title: candidate.title, year: candidate.year, imdbId: candidate.imdbId, confidence: candidate.confidence, reason: candidate.matchReason }]);
     attempts.push({
       resolver: parsed.typeHint === "movie" ? "tmdb_movie" : "tmdb_tv",
-      query: candidates.join(" | "),
+      query: searchCandidates.join(" | "),
       resultsConsidered: tmdbResults.slice(0, 8),
-      chosen: tmdbMatches[0]?.title,
-      imdbId: tmdbMatches[0]?.imdbId,
-      confidence: tmdbMatches[0]?.confidence,
+      chosen: bestTmdb?.title,
+      imdbId: bestTmdb?.imdbId,
+      confidence: bestTmdb?.confidence,
       reason: this.tmdbEnabled ? "TMDB resolver attempted" : "TMDB helper disabled"
     });
+
+    // 6) Combine (Task 4) then 7) strictness gate (Task 10).
+    const combined = this.combine(localHint, bestTmdb, alias, parsed);
+    const accepted = combined.match && this.passesStrictness(combined.match, parsed) ? combined.match : undefined;
+    if (!accepted && bestTmdb?.imdbId && bestTmdb.confidence < this.effectiveMinimum) this.stats.tmdbLowConfidenceRejects += 1;
+
+    if (accepted) {
+      const finalMatch: MetadataMatch = {
+        ...accepted,
+        attempted: this.tmdbEnabled,
+        source: combined.source,
+        overrideStatus,
+        cacheMeta: this.cacheMetaFor(combined.source, accepted.imdbId),
+        results: accepted.results ?? tmdbResults.slice(0, 8),
+        resolverAttempts: attempts
+      };
+      saveMetadataMatch(key, finalMatch);
+      return finalMatch;
+    }
+
+    // Unresolved fallback.
+    this.stats.unresolved += 1;
+    const failureReason = !this.tmdbEnabled
+      ? "TMDB helper disabled"
+      : bestTmdb?.imdbId
+        ? `Best TMDB match below ${this.strictness} threshold (${bestTmdb.confidence.toFixed(2)} < ${this.effectiveMinimum.toFixed(2)})`
+        : bestTmdb
+          ? "TMDB result had no external IMDb ID"
+          : "No confident TMDB/Cinemeta IMDb match";
     const fallback: MetadataMatch = {
       provider: "none",
+      source: "none",
+      overrideStatus,
+      cacheMeta: this.cacheMetaFor("none", undefined, failureReason),
       title: parsed.cleanTitle || parsed.raw,
       year: parsed.year,
-      overview: `Needs fixing. Candidates: ${parsed.titleCandidates.join(", ") || parsed.cleanTitle}. ${this.tmdbEnabled ? "TMDB did not return a confident IMDb ID." : "TMDB helper is disabled."} Add a manual override if this should map to an IMDb ID.`,
+      overview: `Needs fixing. Candidates: ${parsed.titleCandidates.join(", ") || parsed.cleanTitle}. ${failureReason}. Add a title alias or manual override if this should map to an IMDb ID.`,
       poster: `https://placehold.co/500x750/27272a/f8fafc?text=${encodeURIComponent(`${parsed.typeHint === "series" ? "Series" : "Movie"}\nNeeds Fixing\n${parsed.cleanTitle.slice(0, 32)}`)}`,
       background: `https://placehold.co/1280x720/18181b/f8fafc?text=${encodeURIComponent(`Needs Fixing - ${parsed.cleanTitle}`)}`,
       genres: [],
-      confidence: 0.2,
+      confidence: bestTmdb ? Math.min(0.5, bestTmdb.confidence) : 0.2,
       attempted: this.tmdbEnabled,
       results: tmdbResults.slice(0, 8),
-      matchReason: this.tmdbEnabled ? "No confident TMDB/Cinemeta IMDb match" : "TMDB helper disabled",
+      matchReason: failureReason,
       resolverAttempts: attempts
     };
-
-    const finalMatch = match && match.confidence >= this.minimumConfidence ? { ...match, attempted: this.tmdbEnabled, results: match.results ?? tmdbResults.slice(0, 8), resolverAttempts: attempts } : fallback;
-    if (finalMatch.provider === "none") this.stats.unresolved += 1;
-    saveMetadataMatch(key, finalMatch);
-    return finalMatch;
+    saveMetadataMatch(key, fallback);
+    return fallback;
   }
 }

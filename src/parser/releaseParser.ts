@@ -74,6 +74,45 @@ const junkTokens = [
 const isHashLikeToken = (token: string): boolean =>
   token.length >= 8 && /[a-z]/i.test(token) && /\d/.test(token) && /^[a-z0-9]+$/i.test(token) && !/\d{3,4}[pi]$/i.test(token);
 
+/**
+ * Decode percent-encoded TorBox names (e.g. "Gra%20o%20tron") before parsing, without
+ * throwing on malformed input like a lone "%" or "%ZZ". Falls back to decoding the common
+ * pairs we recognize when a full decode is not possible.
+ */
+export const safeDecode = (value: string): string => {
+  if (!value.includes("%")) return value;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value
+      .replace(/%25/gi, "%")
+      .replace(/%20/gi, " ")
+      .replace(/%5B/gi, "[")
+      .replace(/%5D/gi, "]")
+      .replace(/%2C/gi, ",")
+      .replace(/%27/gi, "'")
+      .replace(/%26/gi, "&");
+  }
+};
+
+/** True when a name looks like a redacted/random hash or token rather than a real media title. */
+export const isHashLikeName = (name: string): boolean => {
+  const trimmed = safeDecode(name).trim();
+  if (!trimmed) return true;
+  const compact = trimmed.replace(/[\s._-]/g, "");
+  if (/^[a-f0-9]{16,}$/i.test(compact)) return true; // md5/sha style
+  if (!/\s/.test(trimmed) && compact.length >= 20 && /^[a-z0-9]+$/i.test(compact) && /\d/.test(compact) && /[a-z]/i.test(compact)) return true;
+  return false;
+};
+
+/** True when a parsed title is unusable as a search term (empty, purely numeric, hash-like). */
+export const isJunkTitle = (title: string): boolean => {
+  const trimmed = title.trim();
+  if (trimmed.length < 2) return true;
+  if (/^\d+$/.test(trimmed)) return true; // e.g. "31" pulled out of a hash
+  return isHashLikeName(trimmed);
+};
+
 const collapseRepeatedWords = (raw: string): string => {
   const words = raw.split(/\s+/).filter(Boolean);
   if (words.length % 2 === 0) {
@@ -143,7 +182,8 @@ export const generateTitleCandidates = (raw: string): string[] => {
   return [...new Set(cuts.map((candidate) => titleCase(normalizeText(stripReleaseNoise(candidate ?? "")))).filter(Boolean))];
 };
 
-export const parseRelease = (raw: string): ParsedRelease => {
+export const parseRelease = (rawInput: string): ParsedRelease => {
+  const raw = safeDecode(rawInput);
   const releaseName = raw.split(/[\\/]/).pop() ?? raw;
   const external = parseTorrentTitle(releaseName);
   const tags = detectTags(raw);

@@ -3,3 +3,11 @@ dist/
 data/
 .env
 *.log
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal

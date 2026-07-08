@@ -15,7 +15,7 @@ const testConfig: AppConfig = {
   metadata: { cinemetaFirst: true, tmdbHelper: false, tmdbAuthMode: "auto", boxshelfMetaForUnmatchedOnly: true },
   enabledCatalogs: [...normalCatalogIds],
   enabledFilters: [...allFilterTags],
-  matching: { minimumConfidence: 0.58, showLowConfidenceInNormalCatalogs: false, unmatchedOnlyInNeedsFixing: true },
+  matching: { minimumConfidence: 0.58, resolverStrictness: "balanced", showLowConfidenceInNormalCatalogs: false, unmatchedOnlyInNeedsFixing: true },
   indexing: { minimumVideoFileSizeMb: 150, ignoreSamplesExtras: true, showIgnoredInDebug: true },
   streamDisplay: {
     compact: true,
@@ -84,6 +84,18 @@ describe("buildEntries", () => {
     expect(entries.find((entry) => entry.id === "tt5687612")?.type).toBe("series");
     expect(entries.find((entry) => entry.id === "tt14186672")?.type).toBe("series");
     expect(entries.every((entry) => !entry.needsFixing)).toBe(true);
+  });
+
+  it("prefers a Show.SxxEyy basename over a redacted/hash parent (single-word show)", async () => {
+    const entries = await buildEntries([
+      item("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6", [
+        { fileId: "landman-e03", fileName: "Landman.S01E03.Sur.le.seuil.de.lenfer.MULTi.1080p.BluRay.REMUX.AVC.TrueHD.5.1-ANGERFIST007.mkv", fileSize: gb(6) }
+      ])
+    ], testConfig);
+    const landman = entries.find((entry) => entry.id === "tt14186672");
+    expect(landman?.type).toBe("series");
+    expect(landman?.diagnostics?.titleSource).toBe("file");
+    expect(landman?.needsFixing).toBe(false);
   });
 
   it("uses parent season-pack context for episode-title-only files", async () => {

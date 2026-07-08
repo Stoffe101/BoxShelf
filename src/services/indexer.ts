@@ -2,7 +2,7 @@ import { getEffectiveConfig } from "../config/appConfig.js";
 import { addIndexEvent, replaceIndex } from "../db/cache.js";
 import { torboxFixture } from "../fixtures/torboxFixture.js";
 import { hasKnownSeriesTitleHint, MetadataMatcher } from "../metadata/matcher.js";
-import { isLowValueFile, isVideoFile, parseRelease } from "../parser/releaseParser.js";
+import { isHashLikeName, isJunkTitle, isLowValueFile, isVideoFile, parseRelease } from "../parser/releaseParser.js";
 import { TorBoxClient } from "../torbox/client.js";
 import type { AppConfig } from "../config/appConfig.js";
 import type { EpisodeVideo, IndexState, MediaEntry, MetadataMatch, NormalizedTorBoxItem, ParsedRelease, StreamMapping, TorBoxFile } from "../types/domain.js";
@@ -45,19 +45,47 @@ const commonTags = (item: NormalizedTorBoxItem, parsed: ParsedRelease, confidenc
 
 const isConfidentImdbMatch = (match: MetadataMatch, minimumConfidence: number): boolean => Boolean(match.imdbId && match.confidence >= minimumConfidence);
 
-const chooseMovieRelease = (item: NormalizedTorBoxItem, file: TorBoxFile): { parsed: ParsedRelease; titleSource: "parent" | "file" | "combined" } => {
+type TitleSource = "parent" | "file" | "folder" | "combined";
+
+const chooseMovieRelease = (item: NormalizedTorBoxItem, file: TorBoxFile): { parsed: ParsedRelease; titleSource: TitleSource; reason: string } => {
   const fileParsed = parseRelease(file.fileName);
   const parentParsed = parseRelease(item.rawName);
-  if (fileParsed.cleanTitle && (fileParsed.year || !parentParsed.cleanTitle || parentParsed.isCollection)) return { parsed: fileParsed, titleSource: "file" };
-  if (parentParsed.cleanTitle && !parentParsed.isCollection) return { parsed: parentParsed, titleSource: "parent" };
-  return { parsed: fileParsed.cleanTitle ? fileParsed : parentParsed, titleSource: "file" };
+  const parentJunk = isHashLikeName(item.rawName) || isJunkTitle(parentParsed.cleanTitle);
+  // A redacted/hash parent must never win over a usable basename title.
+  if (parentJunk && fileParsed.cleanTitle && !isJunkTitle(fileParsed.cleanTitle)) {
+    return { parsed: fileParsed, titleSource: "file", reason: "parent is hash/redacted; using file basename" };
+  }
+  if (fileParsed.cleanTitle && (fileParsed.year || !parentParsed.cleanTitle || parentParsed.isCollection)) {
+    return { parsed: fileParsed, titleSource: "file", reason: "basename has year or parent is a collection" };
+  }
+  if (parentParsed.cleanTitle && !parentParsed.isCollection && !parentJunk) {
+    return { parsed: parentParsed, titleSource: "parent", reason: "parent has usable title context" };
+  }
+  return { parsed: fileParsed.cleanTitle ? fileParsed : parentParsed, titleSource: fileParsed.cleanTitle ? "file" : "parent", reason: "fallback" };
 };
 
-const chooseSeriesRelease = (itemParsed: ParsedRelease, files: TorBoxFile[]): ParsedRelease => {
-  const episodeParsed = files.map((file) => parseRelease(file.fileName)).find((parsed) => parsed.season && parsed.cleanTitle.split(" ").length > 1);
-  if (!itemParsed.season && episodeParsed) return episodeParsed;
-  if (itemParsed.season || itemParsed.cleanTitle.split(" ").length > 1) return itemParsed;
-  return episodeParsed ?? itemParsed;
+const chooseSeriesRelease = (itemParsed: ParsedRelease, files: TorBoxFile[], rawName: string): { parsed: ParsedRelease; titleSource: TitleSource; reason: string } => {
+  const fileParses = files.map((file) => parseRelease(file.fileName));
+  // Strongest signal: a basename carrying both season+episode AND a real (non-junk) title.
+  const strongEpisode = fileParses.find((parsed) => parsed.season && parsed.episode && parsed.cleanTitle && !isJunkTitle(parsed.cleanTitle));
+  const anyEpisode = fileParses.find((parsed) => parsed.season && parsed.cleanTitle && !isJunkTitle(parsed.cleanTitle));
+  const bestFile = strongEpisode ?? anyEpisode;
+  const parentJunk = isHashLikeName(rawName) || isJunkTitle(itemParsed.cleanTitle);
+
+  // 1) Redacted/hash parent → trust the basename's Show.SxxEyy even for single-word shows (Landman, Suits).
+  if (parentJunk && bestFile) {
+    return { parsed: bestFile, titleSource: "file", reason: "parent redacted/hash; basename has show + episode" };
+  }
+  // 2) Basename has a clear SxxEyy and the parent lacks a season → prefer the basename.
+  if (strongEpisode && !itemParsed.season) {
+    return { parsed: strongEpisode, titleSource: "file", reason: "basename has SxxEyy; parent lacks season" };
+  }
+  // 3) Parent has a usable show title/season → keep the parent (season-pack folder context).
+  if ((itemParsed.season || (itemParsed.cleanTitle && !isJunkTitle(itemParsed.cleanTitle))) && !parentJunk) {
+    return { parsed: itemParsed, titleSource: "parent", reason: "parent has usable show context" };
+  }
+  // 4) Fallback to whatever basename we found.
+  return { parsed: bestFile ?? itemParsed, titleSource: bestFile ? "file" : "parent", reason: "fallback" };
 };
 
 const movieIdFor = (item: NormalizedTorBoxItem, file: TorBoxFile, match: MetadataMatch, minimumConfidence: number): string =>
@@ -73,7 +101,7 @@ const toMovieEntry = async (
   minimumConfidence: number,
   forceCollection = false
 ): Promise<MediaEntry> => {
-  const { parsed, titleSource } = chooseMovieRelease(item, file);
+  const { parsed, titleSource, reason: sourceSelectionReason } = chooseMovieRelease(item, file);
   const match = await matcher.match({ ...parsed, typeHint: "movie" });
   const id = movieIdFor(item, file, match, minimumConfidence);
   const customId = customEntryId("movie", `${item.torboxItemId}:${file.fileId}:${match.title}`);
@@ -121,6 +149,8 @@ const toMovieEntry = async (
       parsedEpisode: parsed.episode,
       parsedEpisodeTitle: parsed.episodeTitle,
       titleSource,
+      sourceSelectionReason,
+      overrideStatus: match.overrideStatus,
       titleCandidates: parsed.titleCandidates,
       tmdbSearchAttempted: match.attempted,
       tmdbResults: match.results,
@@ -140,7 +170,7 @@ const toSeriesEntry = async (
   matcher: MetadataMatcher,
   minimumConfidence: number
 ): Promise<MediaEntry> => {
-  const matchParsed = chooseSeriesRelease(itemParsed, files);
+  const { parsed: matchParsed, titleSource: seriesTitleSource, reason: seriesSourceReason } = chooseSeriesRelease(itemParsed, files, item.rawName);
   const match = await matcher.match({ ...matchParsed, typeHint: "series" });
   const id = seriesIdFor(item, match, minimumConfidence);
   const customId = customEntryId("series", `${item.torboxItemId}:${match.title}`);
@@ -208,7 +238,9 @@ const toSeriesEntry = async (
       parsedSeason: matchParsed.season,
       parsedEpisode: matchParsed.episode,
       parsedEpisodeTitle: matchParsed.episodeTitle,
-      titleSource: matchParsed === itemParsed ? "parent" : "file",
+      titleSource: seriesTitleSource,
+      sourceSelectionReason: seriesSourceReason,
+      overrideStatus: match.overrideStatus,
       titleCandidates: matchParsed.titleCandidates,
       tmdbSearchAttempted: match.attempted,
       tmdbResults: match.results,
@@ -223,7 +255,12 @@ const toSeriesEntry = async (
 };
 
 export const buildEntries = async (items: NormalizedTorBoxItem[], config: AppConfig = getEffectiveConfig()): Promise<MediaEntry[]> => {
-  const matcher = new MetadataMatcher(config.metadata.tmdbHelper ? config.tmdbApiKey : undefined, config.matching.minimumConfidence, config.metadata.tmdbAuthMode);
+  const matcher = new MetadataMatcher(
+    config.metadata.tmdbHelper ? config.tmdbApiKey : undefined,
+    config.matching.minimumConfidence,
+    config.metadata.tmdbAuthMode,
+    config.matching.resolverStrictness
+  );
   const entries: MediaEntry[] = [];
   const ignoredCounts: Record<string, number> = {};
   for (const item of items) {

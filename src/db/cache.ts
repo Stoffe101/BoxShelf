@@ -167,6 +167,11 @@ export const clearIndex = () => {
   db.exec("DELETE FROM stream_mappings; DELETE FROM media_entries; DELETE FROM torbox_files; DELETE FROM torbox_items; DELETE FROM metadata_matches;");
 };
 
+/** Clear only the resolver/metadata cache so the next reprocess re-resolves every title from scratch. */
+export const clearMetadataCache = () => {
+  db.exec("DELETE FROM metadata_matches;");
+};
+
 export const getEntries = (): MediaEntry[] =>
   db
     .prepare("SELECT payload_json FROM media_entries ORDER BY COALESCE(added_at, '') DESC")

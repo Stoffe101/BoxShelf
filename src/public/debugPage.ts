@@ -3,6 +3,7 @@ import { baseUrl } from "../config/env.js";
 import { getIndexStats, getRecentIndexEvents } from "../db/cache.js";
 import { detectAudioInfo } from "../parser/audioInfo.js";
 import { parseRelease } from "../parser/releaseParser.js";
+import { audioSourceFor } from "../services/streamFormatter.js";
 import type { MediaEntry } from "../types/domain.js";
 
 const overrideSnippet = (entry: MediaEntry): string =>
@@ -19,10 +20,39 @@ const overrideSnippet = (entry: MediaEntry): string =>
     2
   );
 
+// A ready-to-paste config/title-aliases.json entry — canonical title feeds TMDB, no IMDb id required.
+const aliasSnippet = (entry: MediaEntry): string =>
+  JSON.stringify(
+    {
+      alias: entry.diagnostics?.parsedTitle || entry.title,
+      canonicalTitle: entry.title,
+      type: entry.type,
+      year: entry.diagnostics?.parsedYear ?? entry.year,
+      notes: "BoxShelf debug suggestion"
+    },
+    null,
+    2
+  );
+
+/** Turn a needs-fixing entry into a concrete next step for the user. */
+const recommendedAction = (entry: MediaEntry): string => {
+  if (!entry.needsFixing) return "";
+  if (entry.tags.includes("Anime")) return "Likely anime; may need anime resolver provider";
+  const diag = entry.diagnostics;
+  if (diag?.probablyFixableWithTmdb && !diag?.tmdbSearchAttempted) return "Reprocess with TMDB helper enabled";
+  if (!(diag?.parsedTitle || entry.title).trim()) return "Parser bug — add manual override";
+  const year = diag?.parsedYear ?? entry.year;
+  if (year && year > new Date().getFullYear() + 1) return "Future/unreleased — wait for TMDB/IMDb metadata";
+  if (diag?.tmdbResults?.length) return "Ambiguous/low confidence — add alias or manual override";
+  return "Add title alias, or manual override if truly missing";
+};
+
 const entryRow = (entry: MediaEntry): string => {
   const parsed = parseRelease(entry.fileName ?? entry.rawName);
   const audio = detectAudioInfo(entry.rawName, entry.fileName, entry.tags.join(" "));
+  const audioSource = entry.streamMappings[0] ? audioSourceFor(entry, entry.streamMappings[0]) : "unknown";
   const fileCount = entry.streamMappings.length;
+  const action = recommendedAction(entry);
   const reason = entry.diagnostics?.failureReason ?? (entry.needsFixing ? "Low confidence or missing IMDb ID" : "Matched");
   const candidates = entry.diagnostics?.titleCandidates ?? parsed.titleCandidates;
   const probablyMatchable = Boolean(entry.diagnostics?.probablyFixableWithTmdb) || (entry.needsFixing && (candidates.length > 1 || Boolean(parsed.season || entry.diagnostics?.parsedSeason)));
@@ -47,15 +77,19 @@ const entryRow = (entry: MediaEntry): string => {
     <td>${escapeHtml(tmdbResults)}</td>
     <td>${entry.diagnostics?.probablyFixableWithTmdb ? '<span class="pill">Likely matchable with TMDB helper</span>' : ""}</td>
     <td>${fileCount}</td>
-    <td>${escapeHtml(audio.summary ?? "")}</td>
-    <td><button class="copyOverride" data-override="${escapeAttr(overrideSnippet(entry))}">Copy override</button></td>
+    <td>${escapeHtml(audio.summary ?? "")}${audio.summary ? ` <span class="pill">${audioSource}</span>` : escapeHtml(audioSource)}</td>
+    <td>${escapeHtml(action)}</td>
+    <td>
+      <button class="copyOverride" data-override="${escapeAttr(overrideSnippet(entry))}">Copy override</button>
+      <button class="copyAlias" data-alias="${escapeAttr(aliasSnippet(entry))}">Copy alias</button>
+    </td>
   </tr>`;
 };
 
 const section = (title: string, entries: MediaEntry[]): string => `
   <h2>${title} <span class="pill">${entries.length}</span></h2>
   <table>
-    <thead><tr><th>Type</th><th>Title</th><th>ID</th><th>Conf</th><th>Reason</th><th>Raw item</th><th>File</th><th>Parsed title</th><th>Year</th><th>Source</th><th>S</th><th>E</th><th>Episode title</th><th>Candidates</th><th>TMDB</th><th>Best</th><th>TMDB results</th><th>Badge</th><th>Streams</th><th>Audio</th><th>Override</th></tr></thead>
+    <thead><tr><th>Type</th><th>Title</th><th>ID</th><th>Conf</th><th>Reason</th><th>Raw item</th><th>File</th><th>Parsed title</th><th>Year</th><th>Source</th><th>S</th><th>E</th><th>Episode title</th><th>Candidates</th><th>TMDB</th><th>Best</th><th>TMDB results</th><th>Badge</th><th>Streams</th><th>Audio</th><th>Next action</th><th>Actions</th></tr></thead>
     <tbody>${entries.map(entryRow).join("")}</tbody>
   </table>`;
 
@@ -161,9 +195,14 @@ export const renderDebugPage = (entries: MediaEntry[]): string => {
         ${stat("Unresolved probably matchable", finalStates.unresolved_probably_matchable ?? 0)}
         ${stat("Needs manual review", finalStates.needs_manual_review ?? 0)}
         ${stat("Ignored junk/non-media", Object.values(ignoredCounts ?? {}).reduce((sum, count) => sum + count, 0))}
+        ${stat("Manual overrides", resolverStats?.manualOverride ?? 0)}
+        ${stat("Alias hits", resolverStats?.aliasHits ?? 0)}
+        ${stat("Known-hint hits", resolverStats?.knownHints ?? 0)}
         ${stat("TMDB requests", resolverStats?.tmdbRequests ?? 0)}
         ${stat("TMDB successes", resolverStats?.tmdbSuccesses ?? 0)}
         ${stat("TMDB failures", resolverStats?.tmdbFailures ?? 0)}
+        ${stat("TMDB low-confidence rejects", resolverStats?.tmdbLowConfidenceRejects ?? 0)}
+        ${stat("Stale failure retries", resolverStats?.staleFailureRetries ?? 0)}
         ${stat("Cache hits", resolverStats?.localCacheHits ?? 0)}
         ${stat("Cache misses", resolverStats?.localCacheMisses ?? 0)}
       </div>
@@ -226,6 +265,12 @@ export const renderDebugPage = (entries: MediaEntry[]): string => {
         button.addEventListener("click", async () => {
           await navigator.clipboard.writeText(button.dataset.override);
           document.querySelector("#copyStatus").textContent = "Override snippet copied.";
+        });
+      });
+      document.querySelectorAll(".copyAlias").forEach((button) => {
+        button.addEventListener("click", async () => {
+          await navigator.clipboard.writeText(button.dataset.alias);
+          document.querySelector("#copyStatus").textContent = "Alias snippet copied — paste into config/title-aliases.json.";
         });
       });
       document.querySelector("#copySummary").addEventListener("click", async () => {

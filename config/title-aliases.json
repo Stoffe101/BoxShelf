@@ -1,0 +1,34 @@
+{
+  "aliases": [
+    {
+      "alias": "Il Trono Di Spade",
+      "canonicalTitle": "Game of Thrones",
+      "type": "series",
+      "language": "it",
+      "notes": "Italian title"
+    },
+    {
+      "alias": "Gra o tron",
+      "canonicalTitle": "Game of Thrones",
+      "type": "series",
+      "language": "pl",
+      "notes": "Polish title"
+    },
+    {
+      "alias": "A Nova Onda do Imperador",
+      "canonicalTitle": "The Emperor's New Groove",
+      "type": "movie",
+      "year": 2000,
+      "language": "pt-BR",
+      "notes": "Brazilian Portuguese title"
+    },
+    {
+      "alias": "Lilla Jonssonligan Pa Kollo",
+      "canonicalTitle": "Lilla Jönssonligan på kollo",
+      "type": "movie",
+      "year": 2004,
+      "language": "sv",
+      "notes": "Swedish title with diacritics normalized in TorBox name"
+    }
+  ]
+}

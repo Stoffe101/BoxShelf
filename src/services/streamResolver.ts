@@ -8,7 +8,11 @@ import { formatStreamDisplay } from "./streamFormatter.js";
 const allMappings = (): Array<{ entry: MediaEntry; mapping: StreamMapping }> =>
   getEntries().flatMap((entry) => entry.streamMappings.map((mapping) => ({ entry, mapping })));
 
-const qualityScore = (entry: MediaEntry): number => {
+// Per-stream size: the specific file wins over the whole-pack total so episode/pack
+// streams rank and dedupe by their own size, not the season/collection size.
+const streamSize = (entry: MediaEntry, mapping: StreamMapping): number => mapping.size ?? entry.size ?? 0;
+
+const qualityScore = (entry: MediaEntry, size: number): number => {
   const tags = new Set(entry.tags);
   let score = 0;
   if (tags.has("4K")) score += 400;
@@ -18,7 +22,7 @@ const qualityScore = (entry: MediaEntry): number => {
   if (tags.has("BluRay")) score += 60;
   if (tags.has("WEB-DL")) score += 40;
   if (tags.has("HDR")) score += 20;
-  score += Math.min(50, Math.round((entry.size ?? 0) / (1024 * 1024 * 1024)));
+  score += Math.min(50, Math.round(size / (1024 * 1024 * 1024)));
   return score;
 };
 
@@ -46,7 +50,7 @@ const streamFor = async (entry: MediaEntry, mapping: StreamMapping): Promise<Str
     behaviorHints: {
       bingeGroup: `boxshelf-${entry.torboxItemId}`,
       filename: mapping.fileName,
-      videoSize: entry.size
+      videoSize: mapping.size ?? entry.size
     }
   };
 };
@@ -57,17 +61,20 @@ export const resolveStream = async (id: string): Promise<StremioStream[]> => {
   if (config.streamDisplay.deduplicateIdenticalStreams) {
     const seen = new Set<string>();
     rows = rows.filter(({ entry, mapping }) => {
-      const key = `${mapping.source}:${mapping.fileName ?? ""}:${entry.size ?? 0}`;
+      // Per-file identity: same source + file + per-file size is a true duplicate.
+      const key = `${mapping.source}:${mapping.fileId ?? ""}:${mapping.fileName ?? ""}:${streamSize(entry, mapping)}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
     });
   }
   rows = rows.sort((a, b) => {
-    if (config.streamDisplay.sortMode === "smallest") return (a.entry.size ?? 0) - (b.entry.size ?? 0);
+    const sizeA = streamSize(a.entry, a.mapping);
+    const sizeB = streamSize(b.entry, b.mapping);
+    if (config.streamDisplay.sortMode === "smallest") return sizeA - sizeB;
     if (config.streamDisplay.sortMode === "recent") return (b.entry.addedAt ?? "").localeCompare(a.entry.addedAt ?? "");
-    if (config.streamDisplay.sortMode === "source") return sourceScore(b.entry) - sourceScore(a.entry) || qualityScore(b.entry) - qualityScore(a.entry);
-    return qualityScore(b.entry) - qualityScore(a.entry);
+    if (config.streamDisplay.sortMode === "source") return sourceScore(b.entry) - sourceScore(a.entry) || qualityScore(b.entry, sizeB) - qualityScore(a.entry, sizeA);
+    return qualityScore(b.entry, sizeB) - qualityScore(a.entry, sizeA);
   });
   if (!rows.length) return [];
   // One dead/stale TorBox file must not take down the whole stream list — resolve independently.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseRelease } from "../src/parser/releaseParser.js";
+import { isHashLikeName, isJunkTitle, parseRelease, safeDecode } from "../src/parser/releaseParser.js";
 
 describe("parseRelease", () => {
   it("detects collection quality tags", () => {
@@ -27,6 +27,44 @@ describe("parseRelease", () => {
     const parsed = parseRelease(raw);
     expect(parsed.cleanTitle).toBe(expected);
     expect(parsed.titleCandidates).toContain(expected);
+  });
+
+  describe("safeDecode (percent-encoding)", () => {
+    it("decodes encoded spaces and brackets", () => {
+      expect(safeDecode("Gra%20o%20tron")).toBe("Gra o tron");
+      expect(safeDecode("%5B10Bit%20DV-HDR%20QHD%5D")).toBe("[10Bit DV-HDR QHD]");
+    });
+    it("does not throw on malformed percent input", () => {
+      expect(() => safeDecode("100%off %ZZ %")).not.toThrow();
+      expect(safeDecode("Gra%20o%tron")).toContain("Gra o");
+    });
+  });
+
+  it("parses a percent-encoded show name without the '20' artifact", () => {
+    const parsed = parseRelease("Gra%20o%20tron_S06E04%20%5B10Bit%20DV-HDR%20QHD%5D");
+    expect(parsed.cleanTitle.toLowerCase()).toBe("gra o tron");
+    expect(parsed.cleanTitle).not.toContain("20");
+    expect(parsed.season).toBe(6);
+    expect(parsed.episode).toBe(4);
+  });
+
+  it("recognizes hash/redacted names and junk titles", () => {
+    expect(isHashLikeName("a1b2c3d4e5f6a7b8c9d0e1f2")).toBe(true);
+    expect(isHashLikeName("d41d8cd98f00b204e9800998ecf8427e")).toBe(true);
+    expect(isHashLikeName("Game of Thrones")).toBe(false);
+    expect(isJunkTitle("31")).toBe(true);
+    expect(isJunkTitle("Landman")).toBe(false);
+  });
+
+  it("parses single-word show basenames with SxxEyy (Landman, Suits)", () => {
+    const landman = parseRelease("Landman.S01E03.Sur.le.seuil.de.lenfer.MULTi.1080p.BluRay.REMUX.AVC.TrueHD.5.1-ANGERFIST007.mkv");
+    expect(landman.cleanTitle).toBe("Landman");
+    expect(landman.season).toBe(1);
+    expect(landman.episode).toBe(3);
+    const suits = parseRelease("Suit season 1-9 complete [BDRemux]/Suits S01E01 [BDRemux].mkv");
+    expect(suits.cleanTitle).toBe("Suits");
+    expect(suits.season).toBe(1);
+    expect(suits.episode).toBe(1);
   });
 
   it("keeps parent show context separate from episode-title files", () => {

@@ -55,6 +55,22 @@ export interface ParsedRelease {
   tags: string[];
 }
 
+export type MetadataSource = "tmdb" | "cache" | "manual" | "alias" | "known-hint" | "none";
+
+/** Versioning/provenance persisted with each cached match so stale failures can be invalidated. */
+export interface MetadataCacheMeta {
+  resolverVersion: number;
+  parserVersion: number;
+  aliasSignature: string;
+  overridesSignature: string;
+  tmdbEnabled: boolean;
+  authMode?: string;
+  source: MetadataSource;
+  matchedAt?: string;
+  failedAt?: string;
+  failureReason?: string;
+}
+
 export interface MetadataMatch {
   provider: "tmdb" | "fixture" | "manual" | "none";
   tmdbId?: number;
@@ -69,6 +85,11 @@ export interface MetadataMatch {
   confidence: number;
   matchReason?: string;
   attempted?: boolean;
+  /** Finer-grained provenance than `provider`; drives debug categorization. */
+  source?: MetadataSource;
+  /** How a manual override was treated (valid win, ignored placeholder, downgraded to a hint, hidden). */
+  overrideStatus?: "applied" | "applied_via_tmdb_id" | "ignored_invalid_imdb" | "used_as_alias_hint" | "hidden";
+  cacheMeta?: MetadataCacheMeta;
   results?: Array<{ title: string; year?: number; imdbId?: string; confidence: number; reason?: string }>;
   resolverAttempts?: ResolverAttempt[];
 }
@@ -116,7 +137,9 @@ export interface MediaEntry {
     parsedSeason?: number;
     parsedEpisode?: number;
     parsedEpisodeTitle?: string;
-    titleSource?: "parent" | "file" | "combined";
+    titleSource?: "parent" | "file" | "folder" | "alias" | "decoded" | "combined";
+    sourceSelectionReason?: string;
+    overrideStatus?: "applied" | "applied_via_tmdb_id" | "ignored_invalid_imdb" | "used_as_alias_hint" | "hidden";
     titleCandidates?: string[];
     tmdbSearchAttempted?: boolean;
     tmdbResults?: Array<{ title: string; year?: number; imdbId?: string; confidence: number; reason?: string }>;

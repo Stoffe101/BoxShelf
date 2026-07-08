@@ -134,6 +134,13 @@ export const renderSetupPage = (): string => {
           <label class="check"><input id="cinemetaFirst" type="checkbox" /> Cinemeta-first / IMDb ID mode</label>
           <label class="check"><input id="tmdbHelper" type="checkbox" /> TMDB fallback/helper when key exists</label>
           <label class="check"><input id="boxshelfMeta" type="checkbox" /> BoxShelf custom metadata only for unmatched/special items</label>
+          <label>Resolver strictness
+            <select id="resolverStrictness">
+              <option value="strict">Strict (fewest false matches)</option>
+              <option value="balanced">Balanced (default)</option>
+              <option value="aggressive">Aggressive (most matches)</option>
+            </select>
+          </label>
           <label>Minimum match confidence <input id="minimumConfidence" type="number" min="0.1" max="0.99" step="0.01" /></label>
           <label class="check"><input id="showLowConfidence" type="checkbox" /> Show low-confidence matches in normal catalogs</label>
           <label class="check"><input id="unmatchedOnly" type="checkbox" /> Put unmatched items only in Needs Fixing</label>
@@ -200,6 +207,7 @@ export const renderSetupPage = (): string => {
             <button id="refresh" class="secondary">Refresh library/index</button>
             <button id="reprocess" class="secondary">Reprocess unmatched</button>
             <button id="reprocessTmdb" class="secondary">Save and reprocess with TMDB</button>
+            <button id="clearMetadataCache" class="secondary">Clear metadata cache + reprocess</button>
             <button id="clearCache" class="secondary">Clear cache</button>
             <a class="button secondary" href="/manifest.json">Open manifest.json</a>
             <a class="button secondary" href="/debug">Open debug page</a>
@@ -233,6 +241,7 @@ export const renderSetupPage = (): string => {
         qs("#tmdbHelper").checked = state.metadata.tmdbHelper;
         qs("#tmdbAuthMode").value = state.metadata.tmdbAuthMode || "auto";
         qs("#boxshelfMeta").checked = state.metadata.boxshelfMetaForUnmatchedOnly;
+        qs("#resolverStrictness").value = state.matching.resolverStrictness || "balanced";
         qs("#minimumConfidence").value = state.matching.minimumConfidence;
         qs("#showLowConfidence").checked = state.matching.showLowConfidenceInNormalCatalogs;
         qs("#unmatchedOnly").checked = state.matching.unmatchedOnlyInNeedsFixing;
@@ -269,6 +278,7 @@ export const renderSetupPage = (): string => {
           enabledFilters: qsa(".filter").filter((input) => input.checked).map((input) => input.value),
           matching: {
             minimumConfidence: Number(qs("#minimumConfidence").value),
+            resolverStrictness: qs("#resolverStrictness").value,
             showLowConfidenceInNormalCatalogs: qs("#showLowConfidence").checked,
             unmatchedOnlyInNeedsFixing: qs("#unmatchedOnly").checked
           },
@@ -323,6 +333,12 @@ export const renderSetupPage = (): string => {
         message("Saved TMDB settings and reprocessed " + result.entries + " entries from " + result.mode + " mode.");
       };
       qs("#clearCache").onclick = async () => { await post("/cache/clear"); message("Cache cleared."); };
+      qs("#clearMetadataCache").onclick = async () => {
+        await post("/config", payload());
+        await post("/cache/metadata/clear");
+        const result = await post("/reprocess");
+        message("Cleared metadata cache and reprocessed " + result.entries + " entries from " + result.mode + " mode.");
+      };
       qs("#copyInstall").onclick = async () => { await navigator.clipboard.writeText(installUrl); message("Install URL copied."); };
       qs("#enableNormal").onclick = () => { const normal = ${JSON.stringify([...normalCatalogIds])}; qsa(".catalog").forEach((input) => { if (normal.includes(input.value)) input.checked = true; }); message("Normal catalogs enabled."); };
       qs("#disableDebug").onclick = () => { const debug = ${JSON.stringify([...debugCatalogIds])}; qsa(".catalog").forEach((input) => { if (debug.includes(input.value)) input.checked = false; }); message("Debug catalogs disabled."); };

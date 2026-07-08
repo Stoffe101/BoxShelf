@@ -1,6 +1,7 @@
 import { env } from "../config/env.js";
 import type { NormalizedTorBoxItem, TorBoxSource } from "../types/domain.js";
 import { logger } from "../utils/logger.js";
+import { classifyTorBoxToken, safeHost } from "../utils/urlSafety.js";
 import { normalizeTorBoxItem } from "./normalize.js";
 
 interface TorBoxResponse<T> {
@@ -55,10 +56,13 @@ export class TorBoxClient {
       logger.warn("TorBox requestdl failed", { status: response.status, detail: json.detail, error: json.error });
       throw new Error(json.detail || "TorBox download link request failed");
     }
-    if (typeof json.data === "string") return json.data;
+    const link = typeof json.data === "string" ? json.data : (json.data?.url ?? json.data?.link);
     // TorBox can answer success:true with data:null for removed/stale files — guard the deref.
-    const link = json.data?.url ?? json.data?.link;
     if (!link) throw new Error("TorBox did not return a playable URL");
+    // Security audit (sanitized): warn — host only, never the URL/token — if the raw API key leaks.
+    if (classifyTorBoxToken(link, this.apiKey) === "raw-api-key") {
+      logger.warn("TorBox playable URL embeds the raw API key; consider proxy mode", { host: safeHost(link) });
+    }
     return link;
   }
 

@@ -66,6 +66,55 @@ describe("TmdbClient", () => {
   });
 });
 
+describe("TmdbClient alternative titles", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("matches a movie via its localized alternative title", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes("configuration")) return jsonResponse({ images: { secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w500"], backdrop_sizes: ["w1280"] } });
+        if (url.includes("search/movie")) {
+          return jsonResponse({ results: [{ id: 11, title: "The Emperor's New Groove", original_title: "The Emperor's New Groove", release_date: "2000-12-15", vote_count: 5000, genre_ids: [16] }] });
+        }
+        if (url.includes("movie/11/alternative_titles")) {
+          return jsonResponse({ titles: [{ iso_3166_1: "BR", title: "A Nova Onda do Imperador" }] });
+        }
+        if (url.includes("movie/11/external_ids")) return jsonResponse({ imdb_id: "tt0120917" });
+        return jsonResponse({}, false, 404);
+      })
+    );
+    const client = new TmdbClient("tmdb-token");
+    const match = await client.search("movie", "A Nova Onda do Imperador", 2000);
+    expect(match?.imdbId).toBe("tt0120917");
+    expect(match?.matchReason).toContain("alt");
+  });
+
+  it("matches a TV show via its localized alternative title (results array)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes("configuration")) return jsonResponse({ images: { secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w500"], backdrop_sizes: ["w1280"] } });
+        if (url.includes("search/tv")) {
+          return jsonResponse({ results: [{ id: 1399, name: "Game of Thrones", original_name: "Game of Thrones", first_air_date: "2011-04-17", vote_count: 24000, genre_ids: [18] }] });
+        }
+        if (url.includes("tv/1399/alternative_titles")) {
+          return jsonResponse({ results: [{ iso_3166_1: "IT", title: "Il Trono di Spade" }] });
+        }
+        if (url.includes("tv/1399/external_ids")) return jsonResponse({ imdb_id: "tt0944947" });
+        return jsonResponse({}, false, 404);
+      })
+    );
+    const client = new TmdbClient("tmdb-token");
+    const match = await client.search("series", "Il Trono di Spade", 2011);
+    expect(match?.imdbId).toBe("tt0944947");
+  });
+});
+
 describe("TmdbClient auth modes", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
