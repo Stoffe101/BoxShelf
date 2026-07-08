@@ -199,6 +199,19 @@ export const renderSetupPage = (): string => {
         </section>
 
         <section class="wide">
+          <h2>Stream Delivery</h2>
+          <label>Stream delivery mode
+            <select id="streamProxyMode">
+              <option value="auto">Auto (recommended)</option>
+              <option value="proxy">Proxy (safest)</option>
+              <option value="direct">Direct (only if safe)</option>
+            </select>
+          </label>
+          <p class="warn">Auto and Proxy route playback through BoxShelf so the TorBox CDN URL and your API key never reach Stremio. Direct is only used when the upstream URL is classified safe; if it would expose the key, BoxShelf falls back to proxy automatically.</p>
+          <p id="streamAudit">Last stream audit: run a stream to populate.</p>
+        </section>
+
+        <section class="wide">
           <h2>Actions</h2>
           <div class="actions">
             <button id="save">Save configuration</button>
@@ -263,6 +276,18 @@ export const renderSetupPage = (): string => {
         qs("#streamLang").checked = state.streamDisplay.showLanguageTags;
         qs("#streamDedupe").checked = state.streamDisplay.deduplicateIdenticalStreams;
         qs("#streamSort").value = state.streamDisplay.sortMode;
+        qs("#streamProxyMode").value = state.streamProxyMode || "auto";
+        renderStreamAudit();
+      }
+      function renderStreamAudit() {
+        const a = state.streamAudit;
+        const el = qs("#streamAudit");
+        if (!a) { el.textContent = "Last stream audit: none yet (play or open a stream to populate)."; return; }
+        const directSafe = a.rawApiKeyInUpstreamUrl ? "no" : (a.classification === "cdn-signature-like" || a.classification === "no-token" ? "yes" : "unknown");
+        el.textContent = "Last stream audit — direct URL safe: " + directSafe + " | proxy required: " + (a.proxyRequired ? "yes" : "no") + " | classification: " + a.classification + " | upstream host: " + a.upstreamHost;
+        if (a.rawApiKeyInUpstreamUrl && qs("#streamProxyMode").value === "direct") {
+          el.textContent += "  ⚠ Raw API key detected in upstream URL — switch to Auto or Proxy.";
+        }
       }
       function payload() {
         const data = {
@@ -301,6 +326,7 @@ export const renderSetupPage = (): string => {
             deduplicateIdenticalStreams: qs("#streamDedupe").checked,
             sortMode: qs("#streamSort").value
           },
+          streamProxyMode: qs("#streamProxyMode").value,
           cacheTtlMinutes: Number(qs("#cacheTtlMinutes").value)
         };
         data.catalogGrouping = qs("#catalogGrouping").value;

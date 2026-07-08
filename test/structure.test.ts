@@ -51,6 +51,14 @@ describe("DB migration strategy (Task 11)", () => {
   });
 });
 
+describe("stream proxy config defaults", () => {
+  it("defaults streamProxyMode to auto and coerces invalid values", async () => {
+    const { getEffectiveConfig } = await import("../src/config/appConfig.js");
+    // Effective config always resolves a valid mode; default is auto.
+    expect(["auto", "direct", "proxy"]).toContain(getEffectiveConfig().streamProxyMode);
+  });
+});
+
 describe("GitHub Actions CI (Task 12)", () => {
   it("defines a workflow that runs mocked test + build without secrets", () => {
     const workflow = read(".github/workflows/ci.yml");

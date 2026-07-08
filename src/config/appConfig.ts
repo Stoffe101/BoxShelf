@@ -86,6 +86,7 @@ export interface AppConfig {
     deduplicateIdenticalStreams: boolean;
     sortMode: "best" | "smallest" | "recent" | "source";
   };
+  streamProxyMode: "auto" | "direct" | "proxy";
   catalogGrouping: "grouped" | "legacy";
   cacheTtlMinutes: number;
 }
@@ -129,6 +130,7 @@ const defaultConfig = (): AppConfig => ({
     deduplicateIdenticalStreams: true,
     sortMode: "best"
   },
+  streamProxyMode: "auto",
   catalogGrouping: "grouped",
   cacheTtlMinutes: env.CACHE_TTL_MINUTES
 });
@@ -188,6 +190,7 @@ const sanitize = (input: Partial<AppConfig>): AppConfig => {
       deduplicateIdenticalStreams: input.streamDisplay?.deduplicateIdenticalStreams ?? base.streamDisplay.deduplicateIdenticalStreams,
       sortMode: input.streamDisplay?.sortMode === "smallest" || input.streamDisplay?.sortMode === "recent" || input.streamDisplay?.sortMode === "source" ? input.streamDisplay.sortMode : "best"
     },
+    streamProxyMode: input.streamProxyMode === "direct" || input.streamProxyMode === "proxy" ? input.streamProxyMode : "auto",
     catalogGrouping: input.catalogGrouping === "legacy" ? "legacy" : "grouped",
     cacheTtlMinutes: Math.max(1, Number(input.cacheTtlMinutes ?? base.cacheTtlMinutes))
   };
@@ -236,6 +239,7 @@ export const toPublicConfig = (config = getEffectiveConfig()) => ({
   matching: config.matching,
   indexing: config.indexing,
   streamDisplay: config.streamDisplay,
+  streamProxyMode: config.streamProxyMode,
   catalogGrouping: config.catalogGrouping,
   cacheTtlMinutes: config.cacheTtlMinutes
 });

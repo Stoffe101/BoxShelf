@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TmdbClient, detectTmdbAuthMode, normalizeTmdbKey } from "../src/tmdb/client.js";
+import { logger } from "../src/utils/logger.js";
 
 const jsonResponse = (body: unknown, ok = true, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -112,6 +113,33 @@ describe("TmdbClient alternative titles", () => {
     const client = new TmdbClient("tmdb-token");
     const match = await client.search("series", "Il Trono di Spade", 2011);
     expect(match?.imdbId).toBe("tt0944947");
+  });
+});
+
+describe("TmdbClient optional 404 handling", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps working and stays quiet when an optional external_ids lookup 404s", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes("configuration")) return jsonResponse({ images: { secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w500"], backdrop_sizes: ["w1280"] } });
+        if (url.includes("search/movie")) return jsonResponse({ results: [{ id: 5, title: "Goodfellas", release_date: "1990-01-01", vote_count: 9000, genre_ids: [18] }] });
+        // The optional external IDs lookup 404s for this resource.
+        if (url.includes("movie/5/external_ids")) return jsonResponse({ status_code: 34 }, false, 404);
+        return jsonResponse({}, false, 404);
+      })
+    );
+    const client = new TmdbClient("tmdb-token");
+    const match = await client.search("movie", "Goodfellas", 1990);
+    // Indexing continues: a confident title/year match is still returned (just without an IMDb id).
+    expect(match?.title).toBe("Goodfellas");
+    expect(match?.imdbId).toBeUndefined();
+    // The optional 404 must not surface as a scary global warning.
+    expect(warnSpy).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
   });
 });
 

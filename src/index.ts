@@ -10,6 +10,7 @@ import { clearIndex, clearMetadataCache, getEntries } from "./db/cache.js";
 import { renderDebugPage } from "./public/debugPage.js";
 import { renderSetupPage } from "./public/setupPage.js";
 import { refreshIndex } from "./services/indexer.js";
+import { getStreamAudit, handleProxyStream } from "./services/streamProxy.js";
 import { TmdbClient } from "./tmdb/client.js";
 import { TorBoxClient } from "./torbox/client.js";
 import { logger } from "./utils/logger.js";
@@ -48,7 +49,7 @@ app.get("/health", (_req, res) => {
 });
 
 app.get("/config", (_req, res) => {
-  res.json(toPublicConfig());
+  res.json({ ...toPublicConfig(), streamAudit: getStreamAudit() });
 });
 
 app.post("/config", (req, res) => {
@@ -104,6 +105,10 @@ app.get("/meta/:type/:id.json", (req, res) => {
 app.get("/stream/:type/:id.json", async (req, res) => {
   res.json(await handleStream(req.params.type as "movie" | "series", req.params.id));
 });
+
+// Byte-streaming proxy: Stremio plays this local URL; the upstream TorBox URL and API key never leave the server.
+app.get("/proxy/stream/:token", handleProxyStream);
+app.head("/proxy/stream/:token", handleProxyStream);
 
 app.post("/refresh", async (req, res) => {
   if (!canEditConfig(req) && !(env.REFRESH_TOKEN && req.header("x-boxshelf-refresh-token") === env.REFRESH_TOKEN)) {

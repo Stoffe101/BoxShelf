@@ -22,6 +22,7 @@ const envSchema = z.object({
   NODE_ENV: z.string().default("development"),
   REFRESH_TOKEN: z.preprocess(emptyToUndefined, z.string().optional()),
   ADMIN_TOKEN: z.preprocess(emptyToUndefined, z.string().optional()),
+  STREAM_PROXY_SECRET: z.preprocess(emptyToUndefined, z.string().optional()),
   USE_FIXTURES: z
     .string()
     .optional()

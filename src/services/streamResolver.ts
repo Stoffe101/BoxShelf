@@ -1,9 +1,12 @@
-import { getEffectiveConfig } from "../config/appConfig.js";
+import { getEffectiveConfig, type AppConfig } from "../config/appConfig.js";
 import { getEntries } from "../db/cache.js";
 import { TorBoxClient } from "../torbox/client.js";
 import type { MediaEntry, StreamMapping } from "../types/domain.js";
 import type { StremioStream } from "../types/stremio.js";
+import { logger } from "../utils/logger.js";
+import { classifyTorBoxToken, requiresProxy, safeHost } from "../utils/urlSafety.js";
 import { formatStreamDisplay } from "./streamFormatter.js";
+import { buildProxyUrl, getStreamAudit, recordStreamAudit } from "./streamProxy.js";
 
 const allMappings = (): Array<{ entry: MediaEntry; mapping: StreamMapping }> =>
   getEntries().flatMap((entry) => entry.streamMappings.map((mapping) => ({ entry, mapping })));
@@ -35,24 +38,43 @@ const sourceScore = (entry: MediaEntry): number => {
   return 0;
 };
 
-const streamFor = async (entry: MediaEntry, mapping: StreamMapping): Promise<StremioStream> => {
-  const config = getEffectiveConfig();
-  const useMockStream = mapping.torboxItemId.startsWith("fixture-");
-  const torbox = new TorBoxClient(useMockStream ? undefined : config.torboxApiKey, config.sources);
-  const url = await torbox.requestDownloadLink(mapping.source, mapping.torboxItemId, mapping.fileId);
+const streamFor = async (entry: MediaEntry, mapping: StreamMapping, config: AppConfig): Promise<StremioStream> => {
   const display = formatStreamDisplay(entry, mapping, config);
-
-  return {
+  const base = {
     name: display.name,
     title: display.title,
     description: display.description,
-    url,
     behaviorHints: {
       bingeGroup: `boxshelf-${entry.torboxItemId}`,
       filename: mapping.fileName,
       videoSize: mapping.size ?? entry.size
     }
   };
+  const useMockStream = mapping.torboxItemId.startsWith("fixture-");
+  const proxyMode = config.streamProxyMode;
+
+  // Forced proxy, or auto once a prior audit proved TorBox embeds the raw key — no upstream fetch needed.
+  const priorRawKey = getStreamAudit()?.rawApiKeyInUpstreamUrl === true;
+  if (!useMockStream && (proxyMode === "proxy" || (proxyMode === "auto" && priorRawKey))) {
+    return { ...base, url: buildProxyUrl(mapping) };
+  }
+
+  // Direct or first auto classification: fetch the upstream URL server-side and inspect it safely.
+  const torbox = new TorBoxClient(useMockStream ? undefined : config.torboxApiKey, config.sources);
+  const upstreamUrl = await torbox.requestDownloadLink(mapping.source, mapping.torboxItemId, mapping.fileId);
+  const classification = classifyTorBoxToken(upstreamUrl, useMockStream ? undefined : config.torboxApiKey);
+  const needProxy = requiresProxy(classification);
+  if (!useMockStream) recordStreamAudit(upstreamUrl, classification, needProxy);
+
+  if (needProxy) {
+    if (proxyMode === "direct") {
+      // Direct must never leak the key — fall back to proxy and warn (host only, never the URL).
+      logger.warn("Direct stream mode would expose the raw API key; using proxy instead", { host: safeHost(upstreamUrl), classification });
+    }
+    return { ...base, url: buildProxyUrl(mapping) };
+  }
+  // Upstream classified safe (CDN signature / no credential) → direct URL is acceptable.
+  return { ...base, url: upstreamUrl };
 };
 
 export const resolveStream = async (id: string): Promise<StremioStream[]> => {
@@ -78,7 +100,7 @@ export const resolveStream = async (id: string): Promise<StremioStream[]> => {
   });
   if (!rows.length) return [];
   // One dead/stale TorBox file must not take down the whole stream list — resolve independently.
-  const settled = await Promise.allSettled(rows.map(({ entry, mapping }) => streamFor(entry, mapping)));
+  const settled = await Promise.allSettled(rows.map(({ entry, mapping }) => streamFor(entry, mapping, config)));
   return settled
     .filter((result): result is PromiseFulfilledResult<StremioStream> => result.status === "fulfilled")
     .map((result) => result.value);

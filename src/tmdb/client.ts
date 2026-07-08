@@ -62,6 +62,16 @@ export const normalizeTmdbKey = (raw?: string): string => (raw ?? "").trim().rep
  */
 export const detectTmdbAuthMode = (key: string): "v3" | "bearer" => (key.startsWith("eyJ") ? "bearer" : "v3");
 
+/** Human-readable label for a TMDB path, for safe log context (never includes the key/URL). */
+const endpointLabel = (path: string): string => {
+  if (path.includes("alternative_titles")) return "tmdbAlternativeTitles";
+  if (path.includes("external_ids")) return "tmdbExternalIds";
+  if (/\/season\//.test(path)) return "tmdbSeasonDetails";
+  if (path.startsWith("search/")) return "tmdbSearch";
+  if (path.startsWith("configuration")) return "tmdbConfiguration";
+  return "tmdb";
+};
+
 const genreMap: Record<number, string> = {
   12: "Adventure",
   14: "Fantasy",
@@ -457,7 +467,13 @@ export class TmdbClient {
     }
     if (response.ok) return (await response.json()) as T;
 
-    logger.warn("TMDB request failed", { status: response.status, mode });
+    const endpoint = endpointLabel(path);
+    // Optional lookups (alternative titles, external IDs, season details) legitimately 404 for
+    // resources TMDB does not have — swallow quietly so it doesn't read as a scary global warning.
+    if (response.status === 404) {
+      throw new TmdbError("http", `TMDB ${endpoint} not found (404)`, 404);
+    }
+    logger.warn("TMDB request failed", { endpoint, status: response.status, mode });
     if (response.status === 401) {
       throw new TmdbError("invalid_credential", "TMDB rejected the credential (401). Check the API key / token and its type.", 401);
     }
