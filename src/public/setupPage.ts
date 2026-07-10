@@ -12,6 +12,8 @@ const catalogNames: Record<string, string> = {
   "4k-hdr-movies": "4K / HDR Movies",
   "4k-hdr-series": "4K / HDR Series",
   "remux-movies": "REMUX Movies",
+  "airlock-movies": "AirLock Movies",
+  "airlock-series": "AirLock Series",
   "needs-fixing-movies": "Needs Fixing Movies",
   "needs-fixing-series": "Needs Fixing Series"
 };
@@ -149,6 +151,7 @@ export const renderSetupPage = (): string => {
 
         <section class="wide">
           <h2>Enabled Catalogs</h2>
+          <p id="airlockStatus" class="warn">AirLock detection: checking…</p>
           <div class="actions">
             <button id="enableNormal" class="secondary">Enable all normal catalogs</button>
             <button id="disableDebug" class="secondary">Disable debug/Needs Fixing catalogs</button>
@@ -278,6 +281,16 @@ export const renderSetupPage = (): string => {
         qs("#streamSort").value = state.streamDisplay.sortMode;
         qs("#streamProxyMode").value = state.streamProxyMode || "auto";
         renderStreamAudit();
+        renderAirlockStatus();
+      }
+      function renderAirlockStatus() {
+        const a = state.airlockStatus;
+        const el = qs("#airlockStatus");
+        if (!el) return;
+        if (!a) { el.textContent = "AirLock detection: unknown (run Refresh)."; return; }
+        el.textContent = a.available
+          ? "AirLock detection: available (TorBox 'airlocked' field). Detected AirLock items: " + a.items + ". AirLock Movies/Series catalogs below."
+          : "AirLock detection: unavailable — TorBox did not expose an 'airlocked' field in the last index. AirLock catalogs will be empty.";
       }
       function renderStreamAudit() {
         const a = state.streamAudit;

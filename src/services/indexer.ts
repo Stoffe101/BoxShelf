@@ -112,7 +112,8 @@ const toMovieEntry = async (
     source: item.source,
     fileId: file.fileId,
     fileName: file.fileName,
-    size: file.fileSize ?? item.size
+    size: file.fileSize ?? item.size,
+    airlock: item.airlock
   };
   if (needsFixing) {
     addIndexEvent("warn", "Low-confidence or missing IMDb movie match", { title: parsed.cleanTitle, year: parsed.year, confidence: match.confidence });
@@ -141,6 +142,7 @@ const toMovieEntry = async (
     confidence: match.confidence,
     needsFixing,
     metadataSource: needsFixing ? "boxshelf" : "cinemeta",
+    airlock: item.airlock,
     streamMappings: [mapping],
     diagnostics: {
       parsedTitle: parsed.cleanTitle,
@@ -221,6 +223,7 @@ const toSeriesEntry = async (
     confidence: match.confidence,
     needsFixing,
     metadataSource: needsFixing ? "boxshelf" : "cinemeta",
+    airlock: item.airlock,
     videos,
     streamMappings: videos.map((video) => ({
       entryId: video.id,
@@ -229,6 +232,7 @@ const toSeriesEntry = async (
       fileId: video.fileId,
       fileName: video.fileName,
       size: video.size ?? item.size,
+      airlock: item.airlock,
       season: video.season,
       episode: video.episode
     })),
@@ -308,6 +312,16 @@ export const refreshIndex = async (): Promise<{ items: number; entries: number; 
   const items = mode === "live" ? liveItems : torboxFixture;
   const entries = await buildEntries(items);
   replaceIndex(items, entries);
+
+  // Record AirLock detection availability (field present) and how many items are protected — safe metadata only.
+  const airlockFieldSeen = items.some((item) => item.airlockSource === "field");
+  const airlockItemCount = items.filter((item) => item.airlock === true).length;
+  addIndexEvent("info", "AirLock detection", {
+    available: airlockFieldSeen,
+    items: airlockItemCount,
+    source: airlockFieldSeen ? "field:airlocked" : items.some((item) => item.airlockSource === "tag") ? "tag" : "unavailable"
+  });
+
   const durationMs = Date.now() - startedAt;
   addIndexEvent("info", "BoxShelf index refreshed", { items: items.length, entries: entries.length, mode, durationMs });
   logger.info("BoxShelf index refreshed", { items: items.length, entries: entries.length, mode, durationMs });

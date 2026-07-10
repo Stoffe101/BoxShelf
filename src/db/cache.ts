@@ -44,6 +44,7 @@ const mergeEntry = (current: MediaEntry, incoming: MediaEntry): MediaEntry => {
     year: best.year ?? current.year,
     confidence: Math.max(current.confidence, incoming.confidence),
     needsFixing: current.needsFixing && incoming.needsFixing,
+    airlock: current.airlock === true || incoming.airlock === true ? true : (current.airlock ?? incoming.airlock),
     metadataSource: current.metadataSource === "cinemeta" || incoming.metadataSource === "cinemeta" ? "cinemeta" : "boxshelf",
     imdbId: best.imdbId ?? current.imdbId ?? incoming.imdbId,
     customId: best.customId ?? current.customId,
@@ -199,6 +200,17 @@ export const getIndexStats = () => {
   const torboxItems = db.prepare("SELECT COUNT(*) AS count FROM torbox_items").get() as { count: number };
   const torboxFiles = db.prepare("SELECT COUNT(*) AS count FROM torbox_files").get() as { count: number };
   const streamMappings = db.prepare("SELECT COUNT(*) AS count FROM stream_mappings").get() as { count: number };
+  const airlockEntries = entries.filter((entry) => entry.airlock === true);
+  const airlockItemIds = new Set<string>();
+  let airlockFiles = 0;
+  for (const entry of entries) {
+    for (const mapping of entry.streamMappings) {
+      if (mapping.airlock === true) {
+        airlockItemIds.add(mapping.torboxItemId);
+        airlockFiles += 1;
+      }
+    }
+  }
   return {
     torboxItems: torboxItems.count,
     files: torboxFiles.count,
@@ -209,8 +221,30 @@ export const getIndexStats = () => {
     unmatched: entries.filter((entry) => entry.needsFixing).length,
     imdbMappings: entries.filter((entry) => entry.imdbId).length,
     customMappings: entries.filter((entry) => entry.id.startsWith("boxshelf:")).length,
-    streamMappings: streamMappings.count
+    streamMappings: streamMappings.count,
+    airlockItems: airlockItemIds.size,
+    airlockFiles,
+    airlockMovies: airlockEntries.filter((entry) => entry.type === "movie" && !entry.needsFixing).length,
+    airlockSeries: airlockEntries.filter((entry) => entry.type === "series" && !entry.needsFixing).length,
+    airlockUnmatched: airlockEntries.filter((entry) => entry.needsFixing).length
   };
+};
+
+export interface AirlockStatus {
+  available: boolean;
+  items: number;
+  source?: string;
+  checkedAt?: string;
+}
+
+/** Latest AirLock detection summary from the most recent index run (for setup/debug/config). */
+export const getAirlockStatus = (): AirlockStatus => {
+  const row = db
+    .prepare("SELECT context_json, created_at FROM index_events WHERE message = 'AirLock detection' ORDER BY id DESC LIMIT 1")
+    .get() as { context_json: string | null; created_at: string } | undefined;
+  if (!row?.context_json) return { available: false, items: 0 };
+  const context = JSON.parse(row.context_json) as { available?: boolean; items?: number; source?: string };
+  return { available: Boolean(context.available), items: context.items ?? 0, source: context.source, checkedAt: row.created_at };
 };
 
 export const addIndexEvent = (level: "info" | "warn" | "error", message: string, context?: Record<string, unknown>) => {

@@ -6,7 +6,7 @@ import { handleMeta } from "./addon/metaHandler.js";
 import { handleStream } from "./addon/streamHandler.js";
 import { getEffectiveConfig, saveConfig, toPublicConfig, version } from "./config/appConfig.js";
 import { baseUrl, env } from "./config/env.js";
-import { clearIndex, clearMetadataCache, getEntries } from "./db/cache.js";
+import { clearIndex, clearMetadataCache, getAirlockStatus, getEntries } from "./db/cache.js";
 import { renderDebugPage } from "./public/debugPage.js";
 import { renderSetupPage } from "./public/setupPage.js";
 import { refreshIndex } from "./services/indexer.js";
@@ -49,7 +49,7 @@ app.get("/health", (_req, res) => {
 });
 
 app.get("/config", (_req, res) => {
-  res.json({ ...toPublicConfig(), streamAudit: getStreamAudit() });
+  res.json({ ...toPublicConfig(), streamAudit: getStreamAudit(), airlockStatus: getAirlockStatus() });
 });
 
 app.post("/config", (req, res) => {

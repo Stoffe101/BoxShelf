@@ -39,6 +39,7 @@ const resolveAudio = (entry: MediaEntry, mapping: StreamMapping): { info: AudioI
 const emojiMap: Record<string, string> = {
   Box: "📦",
   OK: "⚡",
+  Lock: "🔒",
   TV: "📺",
   Film: "🎞",
   Audio: "🔊",
@@ -79,10 +80,12 @@ export const formatStreamDisplay = (
   const mediaLabel = episode ? `${episode}${entry.title ? ` • ${entry.title}` : ""}` : entry.title;
   const group = display.showReleaseGroup && parsed.externalParser?.group ? parsed.externalParser.group : undefined;
   const cached = display.showCachedStatus ? "Cached" : undefined;
+  const airlock = (mapping.airlock ?? entry.airlock) === true;
+  const airlockLabel = airlock ? `  ${icon(display.showIcons, "Lock")}AirLock` : "";
 
   const descriptionLines = display.compact
     ? [
-        `${icon(display.showIcons, "Box")}TorBox${cached ? `  ${icon(display.showIcons, "OK")}${cached}` : ""}`,
+        `${icon(display.showIcons, "Box")}TorBox${airlockLabel}${cached ? `  ${icon(display.showIcons, "OK")}${cached}` : ""}`,
         qualityParts.length ? `${icon(display.showIcons, episode ? "TV" : "Film")}${episode ? `${episode} • ` : ""}${qualityParts.join(" • ")}` : undefined,
         audioParts.length || languageParts.length ? `${icon(display.showIcons, "Audio")}${[...audioParts, ...languageParts].join(" • ")}` : undefined,
         size ? `${icon(display.showIcons, "Size")}${size}` : undefined,
@@ -91,7 +94,7 @@ export const formatStreamDisplay = (
         display.showRawReleaseName ? `Raw: ${mapping.fileName ?? entry.rawName}` : undefined
       ]
     : [
-        `Source: TorBox${cached ? " cached" : ""}`,
+        `Source: TorBox${airlock ? " AirLock" : ""}${cached ? " cached" : ""}`,
         qualityParts.length ? `Video: ${qualityParts.join(" / ")}` : undefined,
         audioParts.length ? `Audio: ${audioParts.join(" / ")}` : undefined,
         languageParts.length ? `Languages: ${languageParts.join(", ")}` : undefined,

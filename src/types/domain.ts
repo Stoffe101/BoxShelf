@@ -19,6 +19,10 @@ export interface NormalizedTorBoxItem {
   cached?: boolean;
   ready?: boolean;
   playable?: boolean;
+  /** TorBox AirLock protection. undefined = the API did not expose an AirLock field for this item. */
+  airlock?: boolean;
+  airlockSource?: "field" | "tag" | "endpoint" | "unknown";
+  airlockReason?: string;
   files: TorBoxFile[];
   tags: string[];
 }
@@ -102,6 +106,8 @@ export interface StreamMapping {
   fileName?: string;
   /** Per-file byte size, so pack episodes show their own size rather than the whole-pack total. */
   size?: number;
+  /** The source TorBox item is AirLock-protected. */
+  airlock?: boolean;
   season?: number;
   episode?: number;
 }
@@ -129,6 +135,8 @@ export interface MediaEntry {
   confidence: number;
   needsFixing: boolean;
   metadataSource: "cinemeta" | "boxshelf";
+  /** True when any contributing TorBox item/stream mapping is AirLock-protected. */
+  airlock?: boolean;
   videos?: EpisodeVideo[];
   streamMappings: StreamMapping[];
   diagnostics?: {

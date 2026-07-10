@@ -22,6 +22,8 @@ export const catalogDefs: CatalogDefinition[] = [
   { id: "4k-hdr-movies", legacyId: "boxshelf-4k-hdr-movies", mediaType: "movie", name: "4K / HDR Movies", filters: ["4K", "HDR", "Dolby Vision", "REMUX", "BluRay", "WEB-DL"] },
   { id: "4k-hdr-series", legacyId: "boxshelf-4k-hdr-series", mediaType: "series", name: "4K / HDR Series", filters: ["4K", "HDR", "WEB-DL"] },
   { id: "remux-movies", legacyId: "boxshelf-remux-movies", mediaType: "movie", name: "REMUX Movies", filters: ["4K", "HDR", "Dolby Vision", "BluRay"] },
+  { id: "airlock-movies", legacyId: "boxshelf-airlock-movies", mediaType: "movie", name: "AirLock Movies", filters: ["4K", "1080p", "720p", "HDR", "REMUX", "BluRay", "WEB-DL"] },
+  { id: "airlock-series", legacyId: "boxshelf-airlock-series", mediaType: "series", name: "AirLock Series", filters: ["4K", "1080p", "720p", "HDR", "WEB-DL"] },
   { id: "needs-fixing-movies", legacyId: "boxshelf-needs-fixing-movies", mediaType: "movie", name: "Needs Fixing Movies", filters: [], simpleExtras: true },
   { id: "needs-fixing-series", legacyId: "boxshelf-needs-fixing-series", mediaType: "series", name: "Needs Fixing Series", filters: [], simpleExtras: true }
 ];
@@ -66,11 +68,11 @@ export const getManifest = (config = getEffectiveConfig()): StremioManifest => (
   description: "A beautiful Stremio library for your TorBox media.",
   resources: [
     "catalog",
-    { name: "meta", types: ["movie", "series"], idPrefixes: ["boxshelf:"] },
-    { name: "stream", types: ["movie", "series"], idPrefixes: ["tt", "boxshelf:"] }
+    { name: "meta", types: ["movie", "series"], idPrefixes: ["boxshelf:", "boxshelf-airlock-", "boxshelf-airlock:"] },
+    { name: "stream", types: ["movie", "series"], idPrefixes: ["tt", "boxshelf:", "boxshelf-airlock-", "boxshelf-airlock:"] }
   ],
   types: ["movie", "series"],
-  idPrefixes: ["tt", "boxshelf:"],
+  idPrefixes: ["tt", "boxshelf:", "boxshelf-airlock-", "boxshelf-airlock:"],
   catalogs: catalogDefs.filter((catalog) => config.enabledCatalogs.includes(catalog.id)).map((catalog) => catalogForManifest(catalog, config)),
   behaviorHints: {
     configurable: true,

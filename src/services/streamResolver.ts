@@ -5,6 +5,7 @@ import type { MediaEntry, StreamMapping } from "../types/domain.js";
 import type { StremioStream } from "../types/stremio.js";
 import { logger } from "../utils/logger.js";
 import { classifyTorBoxToken, requiresProxy, safeHost } from "../utils/urlSafety.js";
+import { baseIdForScoped, parseAirlockScopedId } from "../addon/scopedIds.js";
 import { formatStreamDisplay } from "./streamFormatter.js";
 import { buildProxyUrl, getStreamAudit, recordStreamAudit } from "./streamProxy.js";
 
@@ -79,7 +80,24 @@ const streamFor = async (entry: MediaEntry, mapping: StreamMapping, config: AppC
 
 export const resolveStream = async (id: string): Promise<StremioStream[]> => {
   const config = getEffectiveConfig();
-  let rows = allMappings().filter(({ entry, mapping }) => entry.id === id || entry.customId === id || mapping.entryId === id);
+  // AirLock-scoped IDs resolve against the plain base id but return only AirLock-backed mappings.
+  const scoped = parseAirlockScopedId(id);
+  const targetId = scoped ? baseIdForScoped(scoped) : id;
+  const candidates = allMappings().filter(({ entry, mapping }) => entry.id === targetId || entry.customId === targetId || mapping.entryId === targetId);
+  let rows = candidates;
+  if (scoped) {
+    rows = candidates.filter(({ entry, mapping }) => (mapping.airlock ?? entry.airlock) === true);
+    // Safe diagnostics only — a base IMDb id, never a URL/token/key.
+    logger.info("AirLock stream resolution", {
+      scopedIdParsed: true,
+      type: scoped.type,
+      baseId: targetId,
+      season: scoped.season,
+      episode: scoped.episode,
+      candidateMappings: candidates.length,
+      airlockMappings: rows.length
+    });
+  }
   if (config.streamDisplay.deduplicateIdenticalStreams) {
     const seen = new Set<string>();
     rows = rows.filter(({ entry, mapping }) => {

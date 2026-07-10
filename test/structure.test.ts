@@ -34,12 +34,24 @@ describe("Needs Fixing visibility", () => {
     expect(ids).toContain("needs-fixing-movies");
   });
 
-  it("only advertises stream ids for tt and boxshelf prefixes, meta for boxshelf only", () => {
+  it("advertises stream ids for tt/boxshelf/airlock prefixes, meta for boxshelf/airlock only", () => {
     const manifest = getManifest(manifestConfig([...normalCatalogIds]));
     const stream = manifest.resources.find((resource) => typeof resource !== "string" && resource.name === "stream");
     const meta = manifest.resources.find((resource) => typeof resource !== "string" && resource.name === "meta");
-    expect(typeof stream !== "string" && stream?.idPrefixes).toEqual(["tt", "boxshelf:"]);
-    expect(typeof meta !== "string" && meta?.idPrefixes).toEqual(["boxshelf:"]);
+    expect(typeof stream !== "string" && stream?.idPrefixes).toEqual(["tt", "boxshelf:", "boxshelf-airlock-", "boxshelf-airlock:"]);
+    expect(typeof meta !== "string" && meta?.idPrefixes).toEqual(["boxshelf:", "boxshelf-airlock-", "boxshelf-airlock:"]);
+    // tt is NOT a meta prefix (normal content stays Cinemeta-first).
+    expect(typeof meta !== "string" && meta?.idPrefixes).not.toContain("tt");
+  });
+});
+
+describe("addon version", () => {
+  it("is bumped to at least 0.1.4 so Stremio refreshes the manifest", async () => {
+    const { version } = await import("../src/config/appConfig.js");
+    const [major, minor, patch] = version.split(".").map(Number);
+    expect(major > 0 || minor > 1 || (minor === 1 && patch >= 4)).toBe(true);
+    const pkg = JSON.parse(read("package.json")) as { version: string };
+    expect(pkg.version).toBe(version);
   });
 });
 

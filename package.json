@@ -1,6 +1,6 @@
 {
   "name": "boxshelf",
-  "version": "0.1.2",
+  "version": "0.1.4",
   "description": "A beautiful Stremio library for your TorBox media.",
   "type": "module",
   "private": true,

@@ -4,6 +4,7 @@ import type { MediaEntry } from "../types/domain.js";
 import type { StremioMetaPreview } from "../types/stremio.js";
 import { normalizeText } from "../utils/similarity.js";
 import { resolveCatalogDefinition } from "./manifest.js";
+import { airlockMovieId, airlockSeriesId } from "./scopedIds.js";
 
 interface CatalogArgs {
   type: string;
@@ -34,6 +35,10 @@ const matchesCatalog = (entry: MediaEntry, catalogId: string): boolean => {
       return entry.type === "series" && hasAnyTag(entry, ["4K", "HDR", "Dolby Vision"]);
     case "remux-movies":
       return entry.type === "movie" && entry.tags.includes("REMUX");
+    case "airlock-movies":
+      return entry.type === "movie" && entry.airlock === true;
+    case "airlock-series":
+      return entry.type === "series" && entry.airlock === true;
     case "needs-fixing-movies":
       return entry.type === "movie" && (entry.needsFixing || entry.tags.includes("Needs Fixing"));
     case "needs-fixing-series":
@@ -50,8 +55,16 @@ const sortCatalog = (entries: MediaEntry[], catalogId: string): MediaEntry[] => 
   return entries;
 };
 
-const toPreview = (entry: MediaEntry): StremioMetaPreview => ({
-  id: entry.id,
+const isAirlockCatalog = (catalogId: string): boolean => catalogId === "airlock-movies" || catalogId === "airlock-series";
+
+// AirLock catalogs use scoped IDs so the stream endpoint can filter to AirLock-only streams.
+const previewIdFor = (entry: MediaEntry, catalogId: string): string => {
+  if (!isAirlockCatalog(catalogId)) return entry.id;
+  return entry.type === "movie" ? airlockMovieId(entry.id) : airlockSeriesId(entry.id);
+};
+
+const toPreview = (entry: MediaEntry, catalogId: string): StremioMetaPreview => ({
+  id: previewIdFor(entry, catalogId),
   type: entry.type,
   name: entry.title,
   poster: entry.poster,
@@ -90,7 +103,7 @@ export const handleCatalog = ({ type, id, extra = {} }: CatalogArgs) => {
 
   const skip = Number.parseInt(extra.skip ?? "0", 10) || 0;
   return {
-    metas: entries.slice(skip, skip + 100).map(toPreview),
+    metas: entries.slice(skip, skip + 100).map((entry) => toPreview(entry, catalog.id)),
     cacheMaxAge: 900,
     staleRevalidate: 3600,
     staleError: 86400

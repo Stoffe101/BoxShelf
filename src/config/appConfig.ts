@@ -1,7 +1,7 @@
 import { db } from "../db/client.js";
 import { env } from "./env.js";
 
-export const version = "0.1.2";
+export const version = "0.1.4";
 
 export const allCatalogIds = [
   "movies",
@@ -13,6 +13,8 @@ export const allCatalogIds = [
   "4k-hdr-movies",
   "4k-hdr-series",
   "remux-movies",
+  "airlock-movies",
+  "airlock-series",
   "needs-fixing-movies",
   "needs-fixing-series"
 ] as const;
@@ -26,10 +28,16 @@ export const normalCatalogIds = [
   "recent-series",
   "4k-hdr-movies",
   "4k-hdr-series",
-  "remux-movies"
+  "remux-movies",
+  "airlock-movies",
+  "airlock-series"
 ] as const;
 
 export const debugCatalogIds = ["needs-fixing-movies", "needs-fixing-series"] as const;
+
+// Catalogs introduced after older saved configs; additively enabled on version upgrade so existing
+// users get them without losing their own catalog selections.
+const catalogsAddedInThisVersion = ["airlock-movies", "airlock-series"] as const;
 
 const legacyCatalogIdMap: Record<string, string> = {
   "boxshelf-movies": "movies",
@@ -41,6 +49,8 @@ const legacyCatalogIdMap: Record<string, string> = {
   "boxshelf-4k-hdr-movies": "4k-hdr-movies",
   "boxshelf-4k-hdr-series": "4k-hdr-series",
   "boxshelf-remux-movies": "remux-movies",
+  "boxshelf-airlock-movies": "airlock-movies",
+  "boxshelf-airlock-series": "airlock-series",
   "boxshelf-needs-fixing-movies": "needs-fixing-movies",
   "boxshelf-needs-fixing-series": "needs-fixing-series"
 };
@@ -141,12 +151,20 @@ const maskKey = (key?: string) => {
   return `${key.slice(0, 2)}_****${last}`;
 };
 
-const sanitize = (input: Partial<AppConfig>): AppConfig => {
+export const sanitizeConfig = (input: Partial<AppConfig>): AppConfig => {
   const base = defaultConfig();
-  const migratedCatalogs = input.configVersion === version ? input.enabledCatalogs : undefined;
-  const enabledCatalogs = (migratedCatalogs ?? base.enabledCatalogs)
+  // Preserve the user's saved catalog selections (mapping any legacy ids). Never discard them.
+  const savedCatalogs = input.enabledCatalogs && input.enabledCatalogs.length ? input.enabledCatalogs : undefined;
+  const enabledCatalogs = (savedCatalogs ?? base.enabledCatalogs)
     .map((id) => legacyCatalogIdMap[id] ?? id)
     .filter((id) => allCatalogIds.includes(id as (typeof allCatalogIds)[number]));
+  // On upgrade from an older config, additively enable newly-introduced catalogs (e.g. AirLock)
+  // without removing any of the user's existing choices.
+  if (savedCatalogs && input.configVersion !== version) {
+    for (const id of catalogsAddedInThisVersion) {
+      if (!enabledCatalogs.includes(id)) enabledCatalogs.push(id);
+    }
+  }
   const enabledFilters = (input.enabledFilters ?? base.enabledFilters).filter((tag) => allFilterTags.includes(tag as (typeof allFilterTags)[number]));
   return {
     configVersion: version,
@@ -201,11 +219,11 @@ export const getSavedConfig = (): Partial<AppConfig> => {
   return row ? (JSON.parse(row.payload_json) as Partial<AppConfig>) : {};
 };
 
-export const getEffectiveConfig = (): AppConfig => sanitize(getSavedConfig());
+export const getEffectiveConfig = (): AppConfig => sanitizeConfig(getSavedConfig());
 
 export const saveConfig = (input: Partial<AppConfig>): AppConfig => {
   const current = getEffectiveConfig();
-  const next = sanitize({
+  const next = sanitizeConfig({
     ...current,
     ...input,
     sources: { ...current.sources, ...input.sources },

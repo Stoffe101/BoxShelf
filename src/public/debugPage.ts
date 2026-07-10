@@ -1,6 +1,6 @@
 import { toPublicConfig } from "../config/appConfig.js";
 import { baseUrl } from "../config/env.js";
-import { getIndexStats, getRecentIndexEvents } from "../db/cache.js";
+import { getAirlockStatus, getIndexStats, getRecentIndexEvents } from "../db/cache.js";
 import { detectAudioInfo } from "../parser/audioInfo.js";
 import { parseRelease } from "../parser/releaseParser.js";
 import { audioSourceFor } from "../services/streamFormatter.js";
@@ -111,6 +111,7 @@ const duplicateSection = (events: ReturnType<typeof getRecentIndexEvents>): stri
 
 export const renderDebugPage = (entries: MediaEntry[]): string => {
   const stats = getIndexStats();
+  const airlockStatus = getAirlockStatus();
   const config = toPublicConfig();
   const events = getRecentIndexEvents(50);
   const matchedMovies = entries.filter((entry) => entry.type === "movie" && !entry.needsFixing);
@@ -205,7 +206,13 @@ export const renderDebugPage = (entries: MediaEntry[]): string => {
         ${stat("Stale failure retries", resolverStats?.staleFailureRetries ?? 0)}
         ${stat("Cache hits", resolverStats?.localCacheHits ?? 0)}
         ${stat("Cache misses", resolverStats?.localCacheMisses ?? 0)}
+        ${stat("AirLock items", stats.airlockItems)}
+        ${stat("AirLock files", stats.airlockFiles)}
+        ${stat("AirLock movies", stats.airlockMovies)}
+        ${stat("AirLock series", stats.airlockSeries)}
+        ${stat("AirLock unmatched", stats.airlockUnmatched)}
       </div>
+      <p><span class="pill">AirLock detection: ${airlockStatus.available ? "available (field: airlocked)" : "unavailable"}</span><span class="pill">AirLock items: ${airlockStatus.items}</span></p>
       <h2>Resolver Stats</h2>
       <p>${resolverStats ? escapeHtml(JSON.stringify(resolverStats)) : "No resolver stats yet. Run Refresh/Reprocess."}</p>
       <h2>Ignored File Stats</h2>

@@ -78,6 +78,16 @@ describe("formatStreamDisplay", () => {
     expect(display.description).toContain("TorBox");
   });
 
+  it("labels an AirLock stream with 🔒 AirLock", () => {
+    const display = formatStreamDisplay(entry, { ...mapping, airlock: true }, config());
+    expect(display.description).toContain("🔒 AirLock");
+  });
+
+  it("does not label a non-AirLock stream", () => {
+    const display = formatStreamDisplay({ ...entry, airlock: false }, { ...mapping, airlock: false }, config());
+    expect(display.description).not.toContain("AirLock");
+  });
+
   it("shows one primary codec, not a cluttered union of every codec", () => {
     const packEntry: MediaEntry = {
       ...entry,
